@@ -43,6 +43,11 @@ describe('VirtualClock', () => {
     const schedule = () => clock.setTimeout(schedule, 1);
     schedule();
     expect(() => clock.runAll({ maxTimers: 2 })).toThrow('timer limit');
+    const sameTimestamp = new VirtualClock();
+    const reschedule = () => sameTimestamp.setTimeout(reschedule, 0);
+    reschedule();
+    expect(() => sameTimestamp.runAll({ maxTimers: 2 })).toThrow('timer limit');
+    expect(() => sameTimestamp.advanceTo(Number.NaN)).toThrow('finite');
   });
 });
 
@@ -63,7 +68,7 @@ describe('voice scenarios', () => {
       timeline: [
         { atMs: 0, type: 'delta', text: 'Let me ' },
         { atMs: 600, type: 'stall' },
-        { atMs: 700, type: 'delta', text: 'check that.' },
+        { atMs: 700, type: 'delta', text: 'check that. ' },
         { atMs: 850, type: 'playback.ack', segment: 0, charactersPlayed: 8 },
         { atMs: 900, type: 'interrupt', reason: 'barge-in' },
       ],
@@ -71,7 +76,7 @@ describe('voice scenarios', () => {
 
     expectVoiceScenario(result)
       .toHaveOutcome('interrupted')
-      .toHaveGeneratedText('Let me check that.')
+      .toHaveGeneratedText('Let me check that. ')
       .toHaveHeardText('Let me c')
       .toSettleWithin(20)
       .toHaveNoPendingTimers();

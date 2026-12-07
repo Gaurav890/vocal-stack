@@ -6,10 +6,12 @@ export type {
   StartVoiceTurnOptions,
   VoicePipeline,
   VoicePipelineOptions,
+  VoicePlaybackConfig,
   VoiceTextSource,
   VoiceTurn,
   VoiceTurnEvent,
   VoiceTurnInterruption,
+  VoiceTurnLimits,
   VoiceTurnOutcome,
   VoiceTurnResult,
 } from './types';

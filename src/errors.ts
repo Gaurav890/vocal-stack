@@ -13,9 +13,9 @@ export class VocalStackError extends Error {
   }
 }
 
-/**
- * Stable error raised by the v2 voice pipeline.
- */
+const pipelineErrorBrand = Symbol.for('vocal-stack.VoicePipelineError');
+
+/** Stable error raised by the v2 voice pipeline. */
 export class VoicePipelineError extends VocalStackError {
   public readonly cause: unknown;
 
@@ -30,6 +30,14 @@ export class VoicePipelineError extends VocalStackError {
     super(message, code, options.context);
     this.name = 'VoicePipelineError';
     this.cause = options.cause;
+    Object.defineProperty(this, pipelineErrorBrand, { value: true });
+  }
+
+  /** Recognize errors from another bundled entry point. */
+  static is(error: unknown): error is VoicePipelineError {
+    return (
+      error instanceof Error && pipelineErrorBrand in error && error[pipelineErrorBrand] === true
+    );
   }
 }
 

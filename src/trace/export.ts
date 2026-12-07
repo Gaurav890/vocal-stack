@@ -1,4 +1,5 @@
 import { VoicePipelineError } from '../errors';
+import { MAX_TIMER_DELAY_MS } from '../telemetry/clock';
 import type { VoiceTrace, VoiceTraceContentMode, VoiceTraceEvent } from './types';
 import { VOICE_TRACE_SCHEMA_VERSION } from './types';
 
@@ -15,20 +16,20 @@ interface JsonlHeader {
   readonly truncated: boolean;
 }
 
-const eventTypes = new Set<VoiceTraceEvent['type']>([
-  'turn.started',
-  'input.delta',
-  'speech.segment',
-  'playback.acknowledged',
-  'stage.recorded',
-  'stall.cue.requested',
-  'turn.diagnostic',
-  'source.completed',
-  'source.failed',
-  'consumer.cancelled',
-  'turn.interrupted',
-  'turn.ended',
-]);
+const eventFields: Record<VoiceTraceEvent['type'], readonly string[]> = {
+  'turn.started': ['startedAt', 'configuration'],
+  'input.delta': ['characters', 'text'],
+  'speech.segment': ['segmentId', 'segmentSequence', 'characters', 'boundary', 'final', 'text'],
+  'playback.acknowledged': ['segmentId', 'segmentSequence', 'charactersPlayed', 'audioMs'],
+  'stage.recorded': ['marker'],
+  'stall.cue.requested': ['cueSequence', 'text'],
+  'turn.diagnostic': ['diagnostic'],
+  'source.completed': [],
+  'source.failed': ['errorCode'],
+  'consumer.cancelled': [],
+  'turn.interrupted': ['reason'],
+  'turn.ended': ['outcome', 'errorCode'],
+};
 const speechBoundaries = new Set([
   'sentence',
   'clause',
@@ -65,10 +66,28 @@ function optionalString(value: unknown, name: string): void {
   }
 }
 
+function knownFields(value: Record<string, unknown>, fields: readonly string[]): void {
+  if (Object.keys(value).some((name) => !fields.includes(name))) {
+    throw invalidTrace('Trace contains fields outside the versioned schema');
+  }
+}
+
 function validateConfiguration(value: unknown): asserts value is VoiceTrace['configuration'] {
   if (!isRecord(value) || !isRecord(value.text) || !isRecord(value.stallCues)) {
     throw invalidTrace('Trace configuration is missing');
   }
+  knownFields(value, ['text', 'stallCues', 'playback', 'turnTimeoutMs']);
+  knownFields(value.text, [
+    'locale',
+    'mode',
+    'minChars',
+    'targetChars',
+    'maxChars',
+    'maxWaitMs',
+    'maxPendingChars',
+    'hasTransforms',
+  ]);
+  knownFields(value.stallCues, ['enabled', 'delayMs', 'maxPerTurn']);
   optionalString(value.text.locale, 'Trace text locale');
   if (value.text.mode !== 'balanced' && value.text.mode !== 'source') {
     throw invalidTrace('Trace text mode is invalid');
@@ -92,16 +111,31 @@ function validateConfiguration(value: unknown): asserts value is VoiceTrace['con
     throw invalidTrace('Trace stallCues enabled must be boolean');
   }
   finiteNumber(value.stallCues.delayMs, 'Trace stallCues delayMs');
+  if ((value.stallCues.delayMs as number) > MAX_TIMER_DELAY_MS) {
+    throw invalidTrace('Trace stallCues delayMs exceeds the timer limit');
+  }
   nonNegativeInteger(value.stallCues.maxPerTurn, 'Trace stallCues maxPerTurn');
   if ((value.stallCues.maxPerTurn as number) < 1) {
     throw invalidTrace('Trace stallCues maxPerTurn must be at least 1');
   }
+  if (value.playback !== undefined) {
+    if (!isRecord(value.playback)) throw invalidTrace('Trace playback configuration is invalid');
+    knownFields(value.playback, ['timeoutMs']);
+    validateDeadline(value.playback.timeoutMs);
+  }
+  if (value.turnTimeoutMs !== undefined) validateDeadline(value.turnTimeoutMs);
+}
+
+function validateDeadline(value: unknown): void {
+  nonNegativeInteger(value, 'Trace deadline');
+  if (value < 1 || value > MAX_TIMER_DELAY_MS) throw invalidTrace('Trace deadline is out of range');
 }
 
 function validateStageMarker(value: unknown): void {
   if (!isRecord(value) || typeof value.stage !== 'string') {
     throw invalidTrace('Trace stage marker is invalid');
   }
+  knownFields(value, ['stage', 'phase', 'operationId']);
   if (!['start', 'first-output', 'end', 'cancel', 'error'].includes(String(value.phase))) {
     throw invalidTrace('Trace stage phase is invalid');
   }
@@ -112,6 +146,7 @@ function validateDiagnostic(value: unknown): void {
   if (!isRecord(value) || typeof value.message !== 'string') {
     throw invalidTrace('Trace diagnostic is invalid');
   }
+  knownFields(value, ['message', 'code', 'discardedCharacters', 'construct']);
   nonNegativeInteger(value.discardedCharacters, 'Trace diagnostic discardedCharacters');
   if (value.code !== 'text.buffer.limit' && value.code !== 'text.unclosed-construct') {
     throw invalidTrace('Trace diagnostic code is invalid');
@@ -122,9 +157,20 @@ function validateDiagnostic(value: unknown): void {
 }
 
 function validateEvent(value: unknown, turnId: string): asserts value is VoiceTraceEvent {
-  if (!isRecord(value) || typeof value.type !== 'string' || !eventTypes.has(value.type as never)) {
+  if (
+    !isRecord(value) ||
+    typeof value.type !== 'string' ||
+    !Object.hasOwn(eventFields, value.type)
+  ) {
     throw invalidTrace('Trace contains an unknown event');
   }
+  knownFields(value, [
+    'type',
+    'turnId',
+    'atMs',
+    'sequence',
+    ...eventFields[value.type as VoiceTraceEvent['type']],
+  ]);
   if (value.turnId !== turnId) throw invalidTrace('Trace event turnId does not match its trace');
   if (!Number.isFinite(value.atMs) || (value.atMs as number) < 0) {
     throw invalidTrace('Trace event atMs must be finite and non-negative');
@@ -187,11 +233,48 @@ function validateEvent(value: unknown, turnId: string): asserts value is VoiceTr
   }
 }
 
+function validateEventSequence(
+  events: unknown[],
+  turnId: string
+): {
+  readonly lastAtMs: number;
+  readonly ended: Extract<VoiceTraceEvent, { type: 'turn.ended' }> | undefined;
+} {
+  let lastSequence = -1;
+  let lastAtMs = -1;
+  let ended: Extract<VoiceTraceEvent, { type: 'turn.ended' }> | undefined;
+  for (const event of events) {
+    validateEvent(event, turnId);
+    if (event.sequence <= lastSequence || event.atMs < lastAtMs) {
+      throw invalidTrace('Trace events must have increasing sequence and monotonic timestamps');
+    }
+    if (ended && event.type !== 'playback.acknowledged') {
+      throw invalidTrace('Only late playback acknowledgements may follow turn.ended');
+    }
+    if (event.type === 'turn.ended') ended = event;
+    lastSequence = event.sequence;
+    lastAtMs = event.atMs;
+  }
+  return { lastAtMs, ended };
+}
+
 export function validateVoiceTrace(value: unknown): VoiceTrace {
   if (!isRecord(value)) throw invalidTrace('Trace must be an object');
   if (value.schemaVersion !== VOICE_TRACE_SCHEMA_VERSION) {
     throw invalidTrace(`Unsupported voice trace schema version ${String(value.schemaVersion)}`);
   }
+  knownFields(value, [
+    'schemaVersion',
+    'turnId',
+    'startedAt',
+    'durationMs',
+    'content',
+    'configuration',
+    'events',
+    'outcome',
+    'errorCode',
+    'truncated',
+  ]);
   if (typeof value.turnId !== 'string' || value.turnId.length === 0) {
     throw invalidTrace('Trace turnId must be a non-empty string');
   }
@@ -211,25 +294,19 @@ export function validateVoiceTrace(value: unknown): VoiceTrace {
   }
   optionalString(value.errorCode, 'Trace errorCode');
 
-  let lastSequence = -1;
-  let lastAtMs = -1;
-  for (const event of value.events) {
-    validateEvent(event, value.turnId);
-    if (event.sequence <= lastSequence || event.atMs < lastAtMs) {
-      throw invalidTrace('Trace events must have increasing sequence and monotonic timestamps');
-    }
-    lastSequence = event.sequence;
-    lastAtMs = event.atMs;
-  }
+  const { lastAtMs, ended } = validateEventSequence(value.events, value.turnId);
   if (value.events[0]?.type !== 'turn.started') {
     throw invalidTrace('Trace must begin with turn.started');
   }
-  if (value.events.slice(1).some((event) => isRecord(event) && event.type === 'turn.started')) {
+  if (value.events.some((event, index) => index > 0 && event.type === 'turn.started')) {
     throw invalidTrace('Trace can contain only one turn.started event');
   }
   const started = value.events[0];
   if (!isRecord(started) || started.startedAt !== value.startedAt) {
     throw invalidTrace('Trace startedAt does not match turn.started');
+  }
+  if (value.outcome !== ended?.outcome || value.errorCode !== ended?.errorCode) {
+    throw invalidTrace('Trace outcome and error must match turn.ended');
   }
   if (lastAtMs > (value.durationMs as number)) {
     throw invalidTrace('Trace durationMs cannot precede its final event');

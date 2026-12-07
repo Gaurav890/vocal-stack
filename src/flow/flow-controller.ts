@@ -36,6 +36,7 @@ export class FlowController {
   };
   private startTime: number | null = null;
   private readonly interruptWaiters = new Set<() => void>();
+  private wrapping = false;
 
   constructor(config: FlowConfig = {}) {
     this.config = {
@@ -65,14 +66,18 @@ export class FlowController {
    * Wrap an async iterable with flow control
    */
   async *wrap(input: AsyncIterable<string>): AsyncIterable<string> {
+    if (this.wrapping) throw new FlowControlError('FlowController already has an active stream');
+    this.wrapping = true;
     this.reset();
     this.startTime = Date.now();
     this.stateMachine.transition(ConversationState.WAITING);
     this.stallDetector.start();
 
-    const iterator = input[Symbol.asyncIterator]();
+    let iterator: AsyncIterator<string> | undefined;
+    let sourceEnded = false;
     try {
-      while (true) {
+      iterator = input[Symbol.asyncIterator]();
+      while (this.stateMachine.getState() !== ConversationState.INTERRUPTED) {
         const interrupted = Symbol('interrupted');
         let notifyInterrupt!: () => void;
         const interruption = new Promise<typeof interrupted>((resolve) => {
@@ -82,16 +87,11 @@ export class FlowController {
         const next = await Promise.race([iterator.next(), interruption]);
         this.interruptWaiters.delete(notifyInterrupt);
 
-        if (next === interrupted) {
-          try {
-            const returned = iterator.return?.();
-            if (returned instanceof Promise) void returned.catch(() => {});
-          } catch {
-            // Local interruption is complete even if upstream cancellation fails.
-          }
+        if (next === interrupted) break;
+        if (next.done) {
+          sourceEnded = true;
           break;
         }
-        if (next.done) break;
 
         const chunk = next.value;
         // Check if interrupted
@@ -126,6 +126,17 @@ export class FlowController {
       this.interruptWaiters.clear();
       this.stallDetector.stop();
       this.stats.totalDurationMs = Date.now() - (this.startTime ?? Date.now());
+      if (this.stateMachine.getState() !== ConversationState.INTERRUPTED) {
+        this.stateMachine.reset();
+      }
+      if (!sourceEnded) {
+        try {
+          void Promise.resolve(iterator?.return?.()).catch(() => {});
+        } catch {
+          // Iterator cleanup is best-effort.
+        }
+      }
+      this.wrapping = false;
     }
   }
 

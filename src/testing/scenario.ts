@@ -1,6 +1,13 @@
 import { VoicePipelineError } from '../errors';
 import type { StageMarker } from '../telemetry/types';
-import type { VoicePipeline, VoiceTurnEvent, VoiceTurnOutcome, VoiceTurnResult } from '../turn';
+import type { SpeechSegment } from '../text/types';
+import type {
+  VoicePipeline,
+  VoiceTurn,
+  VoiceTurnEvent,
+  VoiceTurnOutcome,
+  VoiceTurnResult,
+} from '../turn';
 import { VirtualClock } from './virtual-clock';
 
 export type VoiceScenarioStep =
@@ -9,6 +16,7 @@ export type VoiceScenarioStep =
   | { readonly atMs: number; readonly type: 'speech.flush' }
   | { readonly atMs: number; readonly type: 'source.complete' }
   | { readonly atMs: number; readonly type: 'source.error'; readonly error: unknown }
+  | { readonly atMs: number; readonly type: 'playback.error'; readonly error: unknown }
   | { readonly atMs: number; readonly type: 'stage'; readonly marker: StageMarker }
   | {
       readonly atMs: number;
@@ -33,11 +41,10 @@ export interface VoiceScenarioResult {
   readonly pendingTimerCount: number;
 }
 
-interface SourceEntry {
-  readonly value?: string;
-  readonly done?: boolean;
-  readonly error?: unknown;
-}
+type SourceEntry =
+  | { readonly value: string }
+  | { readonly done: true }
+  | { readonly error: unknown };
 
 class ScenarioSource {
   private readonly values: SourceEntry[] = [];
@@ -48,15 +55,18 @@ class ScenarioSource {
   private ended = false;
 
   push(value: string): void {
+    if (this.ended) return;
     this.deliver({ value });
   }
 
   complete(): void {
+    if (this.ended) return;
     this.ended = true;
     this.deliver({ done: true });
   }
 
   fail(error: unknown): void {
+    if (this.ended) return;
     this.ended = true;
     this.deliver({ error });
   }
@@ -74,6 +84,7 @@ class ScenarioSource {
         },
         return: () => {
           this.ended = true;
+          this.values.length = 0;
           for (const waiter of this.waiters.splice(0)) {
             waiter.resolve({ value: undefined, done: true });
           }
@@ -89,20 +100,62 @@ class ScenarioSource {
       this.values.push(entry);
       return;
     }
-    if (entry.error !== undefined) waiter.reject(entry.error);
-    else if (entry.done) waiter.resolve({ value: undefined, done: true });
-    else waiter.resolve({ value: entry.value ?? '', done: false });
+    if ('error' in entry) waiter.reject(entry.error);
+    else if ('done' in entry) waiter.resolve({ value: undefined, done: true });
+    else waiter.resolve({ value: entry.value, done: false });
   }
 
   private resolveEntry(entry: SourceEntry): Promise<IteratorResult<string>> {
-    if (entry.error !== undefined) return Promise.reject(entry.error);
-    if (entry.done) return Promise.resolve({ value: undefined, done: true });
-    return Promise.resolve({ value: entry.value ?? '', done: false });
+    if ('error' in entry) return Promise.reject(entry.error);
+    if ('done' in entry) return Promise.resolve({ value: undefined, done: true });
+    return Promise.resolve({ value: entry.value, done: false });
   }
 }
 
 async function drainMicrotasks(): Promise<void> {
   for (let iteration = 0; iteration < 8; iteration++) await Promise.resolve();
+}
+
+function acknowledgeScenarioPlayback(
+  turn: VoiceTurn,
+  segments: ReadonlyMap<number, SpeechSegment>,
+  step: Extract<VoiceScenarioStep, { type: 'playback.ack' }>
+): void {
+  const segment = segments.get(step.segment);
+  if (!segment) {
+    throw new VoicePipelineError(
+      `Scenario referenced speech segment ${step.segment} before it was emitted`,
+      'VOICE_SCENARIO_SEGMENT_MISSING'
+    );
+  }
+  turn.acknowledgePlayback({
+    segmentId: segment.id,
+    charactersPlayed: step.charactersPlayed,
+    ...(step.audioMs === undefined ? {} : { audioMs: step.audioMs }),
+  });
+}
+
+function isTerminalStep(step: VoiceScenarioStep): boolean {
+  return (
+    step.type === 'source.complete' ||
+    step.type === 'source.error' ||
+    step.type === 'playback.error' ||
+    step.type === 'consumer.cancel' ||
+    step.type === 'interrupt'
+  );
+}
+
+async function advanceUntilSettled(clock: VirtualClock, isSettled: () => boolean): Promise<void> {
+  for (let batches = 0; !isSettled(); batches++) {
+    if (batches >= 10_000 || !clock.runNext()) {
+      throw new VoicePipelineError(
+        'Scenario did not settle. Use synchronous or virtual-clock-driven transforms.',
+        'VOICE_SCENARIO_UNSETTLED'
+      );
+    }
+    // Give source reads and transforms a microtask turn between timer timestamps.
+    await drainMicrotasks();
+  }
 }
 
 export async function runVoiceScenario(scenario: VoiceScenario): Promise<VoiceScenarioResult> {
@@ -114,35 +167,46 @@ export async function runVoiceScenario(scenario: VoiceScenario): Promise<VoiceSc
     );
   }
 
+  const scenarioStartedAt = clock.monotonicNow();
   const timeline = [...scenario.timeline].sort((left, right) => left.atMs - right.atMs);
-  if (timeline.some((step) => step.atMs < 0)) {
+  if (timeline.some((step) => !Number.isFinite(scenarioStartedAt + step.atMs) || step.atMs < 0)) {
     throw new VoicePipelineError(
-      'Scenario timestamps must be non-negative',
+      'Scenario timestamps must be finite and non-negative',
       'VOICE_SCENARIO_INVALID_TIMELINE'
     );
   }
 
   const source = new ScenarioSource();
-  const scenarioStartedAt = clock.monotonicNow();
   const turn = scenario.pipeline.startTurn({
     id: scenario.turnId ?? 'scenario-turn',
     source: () => source.iterable(),
   });
   const events: VoiceTurnEvent[] = [];
+  const segments = new Map<number, SpeechSegment>();
   const eventIterator = turn.events[Symbol.asyncIterator]();
   const eventPump = (async () => {
     while (true) {
       const next = await eventIterator.next();
       if (next.done) return;
       events.push(next.value);
+      if (next.value.type === 'speech.segment') {
+        segments.set(next.value.segment.sequence, next.value.segment);
+      }
     }
   })();
 
-  let terminalActionAt = scenarioStartedAt + (timeline.at(-1)?.atMs ?? 0);
+  let terminalActionAt: number | undefined;
+  let settledAt: number | undefined;
+  void turn.result.then(() => {
+    settledAt = clock.monotonicNow();
+  });
   try {
     for (const step of timeline) {
       clock.advanceTo(scenarioStartedAt + step.atMs);
       await drainMicrotasks();
+      if (settledAt === undefined && isTerminalStep(step)) {
+        terminalActionAt = clock.monotonicNow();
+      }
 
       switch (step.type) {
         case 'delta':
@@ -155,62 +219,38 @@ export async function runVoiceScenario(scenario: VoiceScenario): Promise<VoiceSc
           break;
         case 'source.complete':
           source.complete();
-          terminalActionAt = scenarioStartedAt + step.atMs;
           break;
         case 'source.error':
           source.fail(step.error);
-          terminalActionAt = scenarioStartedAt + step.atMs;
+          break;
+        case 'playback.error':
+          turn.failPlayback(step.error);
           break;
         case 'stage':
           turn.recordStage(step.marker);
           break;
-        case 'playback.ack': {
-          const segments = events
-            .filter((event) => event.type === 'speech.segment')
-            .map((event) => event.segment);
-          const segment = segments[step.segment];
-          if (!segment) {
-            throw new VoicePipelineError(
-              `Scenario referenced speech segment ${step.segment} before it was emitted`,
-              'VOICE_SCENARIO_SEGMENT_MISSING'
-            );
-          }
-          turn.acknowledgePlayback({
-            segmentId: segment.id,
-            charactersPlayed: step.charactersPlayed,
-            ...(step.audioMs === undefined ? {} : { audioMs: step.audioMs }),
-          });
+        case 'playback.ack':
+          acknowledgeScenarioPlayback(turn, segments, step);
           break;
-        }
         case 'consumer.cancel':
           await eventIterator.return?.();
-          terminalActionAt = scenarioStartedAt + step.atMs;
           break;
         case 'interrupt':
           turn.interrupt({ reason: step.reason });
-          terminalActionAt = scenarioStartedAt + step.atMs;
           break;
       }
       await drainMicrotasks();
     }
+    if (settledAt === undefined) {
+      source.complete();
+      terminalActionAt ??= clock.monotonicNow();
+      await drainMicrotasks();
+    }
+    await advanceUntilSettled(clock, () => settledAt !== undefined);
   } catch (error) {
     turn.interrupt({ reason: 'scenario-error' });
-    await turn.result;
     await eventPump;
     throw error;
-  }
-
-  const hasTerminalStep = timeline.some(
-    (step) =>
-      step.type === 'source.complete' ||
-      step.type === 'source.error' ||
-      step.type === 'consumer.cancel' ||
-      step.type === 'interrupt'
-  );
-  if (!hasTerminalStep) {
-    source.complete();
-    terminalActionAt = clock.monotonicNow();
-    await drainMicrotasks();
   }
 
   const result = await turn.result;
@@ -218,7 +258,10 @@ export async function runVoiceScenario(scenario: VoiceScenario): Promise<VoiceSc
   return {
     turn: result,
     events,
-    settledInMs: Math.max(0, clock.monotonicNow() - terminalActionAt),
+    settledInMs: Math.max(
+      0,
+      (settledAt ?? clock.monotonicNow()) - (terminalActionAt ?? scenarioStartedAt)
+    ),
     pendingTimerCount: clock.pendingTimerCount,
   };
 }

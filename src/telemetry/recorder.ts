@@ -19,6 +19,7 @@ interface ActiveStage {
 export class TurnTelemetryRecorder {
   private readonly activeStages = new Map<string, ActiveStage>();
   private readonly stageDurations: StageDuration[] = [];
+  private droppedStageRecords = 0;
   private readonly startedAt: number;
   private readonly startedWallAt: number;
   private firstInputAt?: number;
@@ -36,24 +37,28 @@ export class TurnTelemetryRecorder {
     private readonly turnId: string,
     private readonly clock: VoiceClock,
     private readonly sinks: readonly TelemetrySink[],
-    private readonly onSinkError: (failure: TelemetrySinkError) => void
+    private readonly onSinkError: (failure: TelemetrySinkError) => void,
+    private readonly maxStageRecords = 256
   ) {
     this.startedAt = clock.monotonicNow();
     this.startedWallAt = clock.wallNow();
   }
 
   recordStage(marker: StageMarker): void {
-    const at = marker.at ?? this.clock.monotonicNow();
-    const wallAt = marker.wallAt ?? this.clock.wallNow();
+    const at =
+      marker.at !== undefined && Number.isFinite(marker.at) ? marker.at : this.clock.monotonicNow();
+    const wallAt =
+      marker.wallAt !== undefined && Number.isFinite(marker.wallAt)
+        ? marker.wallAt
+        : this.clock.wallNow();
+    if (marker.stage === 'playback' && marker.phase === 'first-output') {
+      this.recordFirstAudio(Math.max(this.startedAt, at));
+    }
     const key = `${marker.stage}\u0000${marker.operationId ?? ''}`;
     const current = this.activeStages.get(key);
 
     if (marker.phase === 'start') {
-      this.activeStages.set(key, {
-        stage: marker.stage,
-        ...(marker.operationId === undefined ? {} : { operationId: marker.operationId }),
-        startedAt: at,
-      });
+      this.startStage(marker, key, at);
     } else if (marker.phase === 'first-output' && current && current.firstOutputAt === undefined) {
       current.firstOutputAt = at;
     } else if (
@@ -86,6 +91,19 @@ export class TurnTelemetryRecorder {
     });
   }
 
+  private startStage(marker: StageMarker, key: string, at: number): void {
+    if (this.activeStages.has(key)) return;
+    if (this.activeStages.size + this.stageDurations.length >= this.maxStageRecords) {
+      this.droppedStageRecords++;
+      return;
+    }
+    this.activeStages.set(key, {
+      stage: marker.stage,
+      ...(marker.operationId === undefined ? {} : { operationId: marker.operationId }),
+      startedAt: at,
+    });
+  }
+
   recordInputDelta(characters: number): void {
     const now = this.clock.monotonicNow();
     this.firstInputAt ??= now;
@@ -96,6 +114,10 @@ export class TurnTelemetryRecorder {
   recordSegment(): void {
     this.firstSegmentAt ??= this.clock.monotonicNow();
     this.segmentCount++;
+  }
+
+  setGeneratedCharacters(characters: number): void {
+    this.generatedCharacters = characters;
   }
 
   recordFirstAudio(at = this.clock.monotonicNow()): void {
@@ -165,6 +187,7 @@ export class TurnTelemetryRecorder {
         : {}),
       totalDurationMs: Math.max(0, endedAt - this.startedAt),
       stageDurations: [...this.stageDurations],
+      ...(this.droppedStageRecords ? { droppedStageRecords: this.droppedStageRecords } : {}),
       chunkCount: this.chunkCount,
       segmentCount: this.segmentCount,
       stallCount: this.stallCount,
@@ -188,8 +211,8 @@ export class TurnTelemetryRecorder {
     for (const sink of this.sinks) {
       try {
         const result = sink.record(event);
-        if (result instanceof Promise) {
-          void result.catch((error: unknown) =>
+        if (result !== undefined) {
+          void Promise.resolve(result).catch((error: unknown) =>
             this.reportSinkError({ error, sink, event, source: 'sink' })
           );
         }
@@ -201,7 +224,8 @@ export class TurnTelemetryRecorder {
 
   private reportSinkError(failure: TelemetrySinkError): void {
     try {
-      this.onSinkError(failure);
+      const reported: unknown = this.onSinkError(failure);
+      if (reported !== undefined) void Promise.resolve(reported).catch(() => {});
     } catch {
       // Error reporting is deliberately isolated from the active turn.
     }

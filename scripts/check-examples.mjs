@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -110,7 +110,6 @@ try {
   run(
     typescript,
     [
-      '--noEmit',
       '--ignoreConfig',
       '--strict',
       '--skipLibCheck',
@@ -126,6 +125,20 @@ try {
     ],
     quickstartDirectory
   );
+  writeFileSync(
+    join(quickstartDirectory, 'verify.mjs'),
+    `import assert from 'node:assert/strict';
+import { runQuickstart } from './index.js';
+assert.equal(await runQuickstart(async () => {}), 'Let me check the guide.');
+const cause = new Error('Simulated playback failure');
+await assert.rejects(
+  runQuickstart(async () => { throw cause; }),
+  (error) => error.code === 'VOICE_PLAYBACK_FAILED' && error.cause === cause
+);
+assert.equal(await runQuickstart(async () => assert.fail('unexpected playback'), AbortSignal.abort()), '');
+`
+  );
+  run(process.execPath, ['verify.mjs'], quickstartDirectory);
 } finally {
   rmSync(quickstartDirectory, { recursive: true, force: true });
 }

@@ -14,7 +14,7 @@ Speech-safe text · immediate barge-in · heard-text accounting · normalized te
 [![license](https://img.shields.io/npm/l/vocal-stack.svg)](https://github.com/Gaurav890/vocal-stack/blob/main/LICENSE)
 
 [Install in 60 seconds](#quick-start) ·
-[Try the live demo](https://stackblitz.com/github/Gaurav890/vocal-stack/tree/main/stackblitz-demos/03-full-pipeline) ·
+[Run the demo](#try-the-demo) ·
 [Watch video](https://github.com/user-attachments/assets/ad7e6b0c-5196-4a7b-bf30-2d86a5dad50c) ·
 [Download MP4](https://github.com/Gaurav890/vocal-stack/blob/main/.github/assets/vocal-stack-overview.mp4?raw=true) ·
 [Read the API](https://github.com/Gaurav890/vocal-stack/blob/main/docs/API.md) ·
@@ -66,18 +66,20 @@ npm install vocal-stack
 Requires Node.js 22+. Ships ESM and CommonJS, works in modern browsers, and has **zero runtime
 dependencies**.
 
-## Try it online
+For features available in your installed version, read the [changelog](CHANGELOG.md). The trace
+and production examples below describe the repository build.
 
-[Open the interactive v2 demo](https://stackblitz.com/github/Gaurav890/vocal-stack/tree/main/stackblitz-demos/03-full-pipeline)
-to run a complete voice turn or interrupt it mid-stream—no API key or provider account required.
-It makes model deltas, speakable segments, playback acknowledgements, generated text, and confirmed
-heard text visible in one screen. Download a completed or interrupted turn as a versioned trace,
-then replay it locally against a virtual clock without calling a provider.
+## Try the demo
+
+From a checkout, run `npm ci` and `npm run demo`. The browser demo shows a completed turn, barge-in
+after partial playback, and an acknowledgement timeout. It uses synthetic input and simulated
+playback, so it runs without API keys. Export metadata with speech omitted, or download a separate
+synthetic trace and replay it locally against a virtual clock.
 
 ## Quick start
 
-This example streams model text into a turn, sends complete speech segments to TTS, and records only
-the characters confirmed as played:
+This example runs locally with a simulated player. In your application, resolve the player promise
+once your audio transport confirms playback for that segment.
 
 ```ts
 import { countSpeechCharacters } from 'vocal-stack/text';
@@ -90,8 +92,7 @@ async function* modelText(signal: AbortSignal): AsyncIterable<string> {
   }
 }
 
-async function sendToTts(text: string): Promise<void> {
-  // Replace this with your TTS and audio-player integration.
+async function simulatePlayback(text: string): Promise<void> {
   console.log(text);
 }
 
@@ -107,7 +108,7 @@ const turn = pipeline.startTurn({
 for await (const event of turn.events) {
   if (event.type !== 'speech.segment') continue;
 
-  await sendToTts(event.segment.text);
+  await simulatePlayback(event.segment.text);
   turn.acknowledgePlayback({
     segmentId: event.segment.id,
     charactersPlayed: countSpeechCharacters(event.segment.text),
@@ -125,8 +126,10 @@ Call this from your VAD or input-activity handler:
 turn.interrupt({ reason: 'barge-in' });
 ```
 
-The local event stream closes immediately—even if the model source is stalled or ignores
-cancellation.
+The local event stream closes promptly even if the model source ignores cancellation. Your
+application owns synthesis, audio queues, and the transport. See the
+[production integration guide](docs/PRODUCTION.md) for playback-aware completion, error handling,
+and rollout checks.
 
 ## What it handles
 
@@ -229,7 +232,7 @@ const scenario = await runVoiceScenario({
   pipeline,
   timeline: [
     { atMs: 0, type: 'delta', text: 'Let me ' },
-    { atMs: 700, type: 'delta', text: 'check that.' },
+      { atMs: 700, type: 'delta', text: 'check that. ' },
     { atMs: 850, type: 'playback.ack', segment: 0, charactersPlayed: 8 },
     { atMs: 900, type: 'interrupt', reason: 'barge-in' },
   ],
@@ -258,11 +261,8 @@ import {
 import { createVoiceTraceRecorder, exportVoiceTraceJson } from 'vocal-stack/trace';
 import { createVoicePipeline } from 'vocal-stack/turn';
 
-const recorder = createVoiceTraceRecorder({
-  content: 'redacted',
-  // Preserve punctuation and grapheme counts so partial playback remains comparable.
-  redact: (text) => text.replace(/\b\d{4,}\b/gu, (value) => 'x'.repeat(value.length)),
-});
+// Use 'full' only for a controlled test with synthetic input.
+const recorder = createVoiceTraceRecorder({ content: 'full' });
 
 const livePipeline = createVoicePipeline({
   trace: { sinks: [recorder] },
@@ -289,10 +289,10 @@ expectVoiceScenario(replay)
 ```
 
 `createVoiceTraceRecorder()` stores timing, counts, boundaries, stages, acknowledgements, and
-outcomes but **no speech text by default**. Choose `content: 'redacted'` with your own redactor or
-explicitly choose `content: 'full'` when exact delta replay is appropriate. Per-turn event limits
-and bounded in-memory history prevent unbounded trace storage. The schema is versioned, and both
-JSON and JSONL import/export are available.
+outcomes with **speech text omitted by default**. Exact text replay needs a text-bearing trace.
+Delta-by-delta redaction can miss sensitive values split across chunks. Prefer synthetic replay
+fixtures or apply a reviewed redaction process before retaining or sharing incident content. See
+the [trace privacy guidance](docs/PRODUCTION.md#trace-and-telemetry-data).
 
 ## Provider recipes
 
@@ -307,10 +307,11 @@ to connect the package to common voice stacks:
 ## Documentation
 
 - [API reference](https://github.com/Gaurav890/vocal-stack/blob/main/docs/API.md)
+- [Production integration and rollout](docs/PRODUCTION.md)
 - [Telemetry and OpenTelemetry](https://github.com/Gaurav890/vocal-stack/blob/main/docs/TELEMETRY.md)
 - [v1 → v2 migration](https://github.com/Gaurav890/vocal-stack/blob/main/docs/MIGRATION.md)
 - [Reproducible benchmarks](https://github.com/Gaurav890/vocal-stack/blob/main/docs/BENCHMARKS.md)
-- [Interactive browser demo](https://stackblitz.com/github/Gaurav890/vocal-stack/tree/main/stackblitz-demos/03-full-pipeline)
+- [Interactive browser demo](stackblitz-demos/03-full-pipeline/README.md)
 - [Examples](https://github.com/Gaurav890/vocal-stack/tree/main/examples)
 - [Public roadmap](https://github.com/Gaurav890/vocal-stack/blob/main/ROADMAP.md)
 

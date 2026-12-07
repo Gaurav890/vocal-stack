@@ -43,6 +43,8 @@ export interface VoiceTurnMetrics {
   readonly endToEndResponseLatencyMs?: number;
   readonly totalDurationMs: number;
   readonly stageDurations: readonly StageDuration[];
+  /** Number of stage starts not retained because the per-turn stage budget was reached. */
+  readonly droppedStageRecords?: number;
   readonly chunkCount: number;
   readonly segmentCount: number;
   readonly stallCount: number;
@@ -82,4 +84,6 @@ export interface TelemetryConfig {
   readonly sinks?: readonly TelemetrySink[];
   readonly onSinkError?: (failure: TelemetrySinkError) => void;
   readonly maxStoredMetrics?: number;
+  /** Maximum active and completed stage measurements retained per turn. Defaults to 256. */
+  readonly maxStageRecords?: number;
 }

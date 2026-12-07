@@ -29,7 +29,7 @@ export interface VoiceMetric {
   readonly firstTokenReceivedTime: number | null;
   readonly lastTokenReceivedTime: number | null;
   readonly completed: boolean;
-  readonly outcome?: 'completed' | 'failed';
+  readonly outcome?: 'completed' | 'failed' | 'interrupted';
   readonly metrics: {
     readonly timeToFirstToken: number | null; // ms
     readonly totalDuration: number | null; // ms

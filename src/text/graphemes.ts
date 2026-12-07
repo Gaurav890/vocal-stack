@@ -1,12 +1,21 @@
 const segmenters = new Map<string, Intl.Segmenter>();
+const MAX_CACHED_LOCALES = 16;
 
 function getSegmenter(locale: string): Intl.Segmenter {
   const existing = segmenters.get(locale);
   if (existing) return existing;
 
   const segmenter = new Intl.Segmenter(locale, { granularity: 'grapheme' });
+  if (segmenters.size >= MAX_CACHED_LOCALES) {
+    const oldest = segmenters.keys().next().value;
+    if (oldest !== undefined) segmenters.delete(oldest);
+  }
   segmenters.set(locale, segmenter);
   return segmenter;
+}
+
+export function validateSpeechLocale(locale: string): void {
+  getSegmenter(locale);
 }
 
 export function splitGraphemes(text: string, locale = 'en'): string[] {

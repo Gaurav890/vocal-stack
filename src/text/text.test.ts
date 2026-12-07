@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { VoicePipelineError } from '../errors';
 import { countSpeechCharacters } from './graphemes';
 import { normalizeForSpeech, normalizeSpeechStream } from './normalizer';
@@ -56,6 +56,15 @@ describe('speech text normalization', () => {
       "Hello, **world**! Read [our guide](https://example.com/a?q=1). ```ts\nignore()\n``` Don't email test@example.com.";
     const expected = normalizeForSpeech(input);
 
+    for (const partition of partitions(input)) {
+      expect(await collect(normalizeSpeechStream(chunks(partition)))).toBe(expected);
+    }
+  });
+
+  it('keeps dotted email and www prefixes out of emitted chunks, including emphasis', async () => {
+    const input = 'Visit **www.example.com** or send to **jane.doe@example.com**. Total: $12.54.';
+    const expected = 'Visit or send to. Total: $12.54.';
+    expect(normalizeForSpeech(input)).toBe(expected);
     for (const partition of partitions(input)) {
       expect(await collect(normalizeSpeechStream(chunks(partition)))).toBe(expected);
     }
@@ -172,6 +181,46 @@ describe('speech text normalization', () => {
 });
 
 describe('SpeechSegmenter', () => {
+  it('segments CJK sentences and preserves decimals at a maximum-length boundary', () => {
+    const cjk = new SpeechSegmenter({ minChars: 3, targetChars: 8, maxChars: 16, locale: 'ja' });
+    expect(
+      cjk.push('今日は晴れです。明日も晴れです。').map(({ boundary, text }) => ({ boundary, text }))
+    ).toEqual([
+      { boundary: 'sentence', text: '今日は晴れです。' },
+      { boundary: 'sentence', text: '明日も晴れです。' },
+    ]);
+    const decimal = new SpeechSegmenter({ minChars: 3, targetChars: 5, maxChars: 8 });
+    expect(decimal.push('Total 3.14.')[0]).toMatchObject({ text: 'Total ', boundary: 'word' });
+    expect(() => new SpeechSegmenter({ locale: 'not_a_locale' })).toThrow(
+      'Speech locale is invalid'
+    );
+  });
+
+  it('keeps trailing whitespace within the maximum segment length', () => {
+    const segmenter = new SpeechSegmenter({ minChars: 5, targetChars: 5, maxChars: 5 });
+    const segments = segmenter.push('Test.    x');
+    expect(segments[0]?.text).toBe('Test.');
+    expect([...segments, ...segmenter.finish()].map((segment) => segment.text).join('')).toBe(
+      'Test.    x'
+    );
+  });
+
+  it('releases the input if a timed segment is the last one consumed', async () => {
+    const cancel = vi.fn(() => new Promise<void>(() => {}));
+    const stream = new ReadableStream<string>({
+      start(controller) {
+        controller.enqueue('Waiting here ');
+      },
+      cancel,
+    });
+    const iterator = segmentSpeechStream(stream, { maxWaitMs: 1 })[Symbol.asyncIterator]();
+    expect(await iterator.next()).toMatchObject({ value: { boundary: 'timeout' } });
+    await iterator.return?.();
+    await vi.waitFor(() => {
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(stream.locked).toBe(false);
+    });
+  });
   it('prefers sentence boundaries and preserves punctuation', () => {
     const segmenter = new SpeechSegmenter({ minChars: 8, targetChars: 20, maxChars: 40 });
     const segments = segmenter.push('A complete sentence. Another thought');

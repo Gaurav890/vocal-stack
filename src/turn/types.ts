@@ -21,9 +21,26 @@ export interface StallCueConfig {
   readonly maxPerTurn?: number;
 }
 
+export interface VoicePlaybackConfig {
+  /** After the source ends, fail if all emitted speech is not acknowledged within this time. */
+  readonly timeoutMs: number;
+}
+
+export interface VoiceTurnLimits {
+  /** Deadline from startTurn, including any time spent waiting for playback. */
+  readonly timeoutMs?: number;
+  /** Maximum UTF-16 code units for raw input and, separately, for transformed output. */
+  readonly maxTextCodeUnits?: number;
+  /** Fail if this many undelivered events are buffered and another needs to be sent. */
+  readonly maxQueuedEvents?: number;
+}
+
 export interface VoicePipelineOptions {
   readonly text?: SpeechTextConfig;
   readonly stallCues?: StallCueConfig;
+  /** Opt in to settling successful turns after confirmed playback. */
+  readonly playback?: VoicePlaybackConfig;
+  readonly limits?: VoiceTurnLimits;
   readonly telemetry?: TelemetryConfig;
   readonly trace?: VoiceTraceConfig;
   readonly clock?: VoiceClock;
@@ -51,6 +68,10 @@ export type VoiceTurnEvent =
   | {
       readonly type: 'speech.segment';
       readonly segment: SpeechSegment;
+    }
+  | {
+      /** All segments were emitted. An opt-in playback turn may still be active. */
+      readonly type: 'speech.ended';
     }
   | {
       readonly type: 'stall.cue.requested';
@@ -83,10 +104,14 @@ export interface VoiceTurnResult {
 
 export interface VoiceTurn {
   readonly id: string;
+  /** Aborted on interruption or failure. Share it with synthesis and playback adapters. */
+  readonly signal: AbortSignal;
   readonly events: AsyncIterable<VoiceTurnEvent>;
   readonly result: Promise<VoiceTurnResult>;
   acknowledgePlayback(acknowledgement: PlaybackAcknowledgement): void;
   interrupt(interruption: VoiceTurnInterruption): void;
+  /** Report a synthesis or playback failure while the turn is active. */
+  failPlayback(cause: unknown): void;
   /** Flushes pending normalized text at the best current boundary. */
   flushSpeech(): void;
   recordStage(marker: import('../telemetry/types').StageMarker): void;

@@ -15,7 +15,7 @@ const TRAILING_SPEECH_PUNCTUATION = /[.!?,;:]+$/u;
 type ParserMode = 'plain' | 'fence' | 'label' | 'after-label' | 'destination' | 'discard-token';
 
 function stripOpeningDelimiters(token: string): string {
-  return token.replace(/^[([{<'‘“"]+/u, '');
+  return token.replace(/^[([{<'‘“"*_~]+/u, '');
 }
 
 function isUrlOrEmailToken(token: string): boolean {
@@ -29,7 +29,10 @@ export class IncrementalSpeechNormalizer {
   private readonly onDiagnostic: ((diagnostic: SpeechDiagnostic) => void) | undefined;
   private mode: ParserMode = 'plain';
   private token = '';
+  private tokenCodePoints = 0;
+  private nextTokenCheck: number;
   private construct = '';
+  private constructCodePoints = 0;
   private image = false;
   private destinationDepth = 0;
   private fenceTicks = 0;
@@ -40,6 +43,7 @@ export class IncrementalSpeechNormalizer {
 
   constructor(options: NormalizeSpeechOptions = {}) {
     this.maxPendingChars = options.maxPendingChars ?? DEFAULT_MAX_PENDING_CHARS;
+    this.nextTokenCheck = this.maxPendingChars;
     this.onDiagnostic = options.onDiagnostic;
 
     if (!Number.isInteger(this.maxPendingChars) || this.maxPendingChars < 32) {
@@ -117,10 +121,12 @@ export class IncrementalSpeechNormalizer {
       this.mode = 'label';
       this.image = isImage;
       this.construct = '';
+      this.constructCodePoints = 0;
       return;
     }
 
     this.token += character;
+    this.tokenCodePoints++;
     if (this.token.endsWith('```')) {
       this.token = this.token.slice(0, -3);
       this.flushToken();
@@ -130,12 +136,14 @@ export class IncrementalSpeechNormalizer {
       return;
     }
 
-    if (/[.?。？]/u.test(character) && !isUrlOrEmailToken(this.token)) {
+    // Keep dots pending until whitespace or EOF. A dot can belong to a
+    // decimal, a www prefix, or an email address.
+    if (/[?。！？]/u.test(character) && !isUrlOrEmailToken(this.token)) {
       this.flushToken();
       return;
     }
 
-    if (graphemeLength(this.token) > this.maxPendingChars) this.handlePlainOverflow();
+    if (this.tokenCodePoints > this.nextTokenCheck) this.handlePlainOverflow();
   }
 
   private processFence(character: string): void {
@@ -164,10 +172,11 @@ export class IncrementalSpeechNormalizer {
       return;
     }
     this.construct += character;
-    if (graphemeLength(this.construct) > this.maxPendingChars) {
+    if (++this.constructCodePoints > this.maxPendingChars) {
       if (!this.image) this.emit(this.normalizeToken(this.construct));
       this.reportLimit(this.image ? 'image' : 'link', this.construct.length);
       this.construct = '';
+      this.constructCodePoints = 0;
     }
   }
 
@@ -206,19 +215,25 @@ export class IncrementalSpeechNormalizer {
   }
 
   private flushToken(): void {
-    if (!this.token) return;
-    this.emit(this.normalizeToken(this.token));
+    if (this.token) this.emit(this.normalizeToken(this.token));
+    this.resetToken();
+  }
+
+  private resetToken(): void {
     this.token = '';
+    this.tokenCodePoints = 0;
+    this.nextTokenCheck = this.maxPendingChars;
   }
 
   private normalizeToken(token: string): string {
     if (!token) return '';
 
-    const constructCandidate = token
-      .replace(/^[([{<'‘“"]+/u, '')
-      .replace(/[)\]}>"'’”]+(?=[.!?,;:]*$)/u, '');
+    const constructCandidate = stripOpeningDelimiters(token.replaceAll('\x60', '')).replace(
+      /[)\]}>"'’”*_~]+(?=[.!?,;:]*$)/u,
+      ''
+    );
     if (URL_PREFIX.test(constructCandidate) || EMAIL.test(constructCandidate)) {
-      const punctuation = token.match(TRAILING_SPEECH_PUNCTUATION)?.[0] ?? '';
+      const punctuation = constructCandidate.match(TRAILING_SPEECH_PUNCTUATION)?.[0] ?? '';
       return punctuation ? (punctuation.at(-1) ?? '') : '';
     }
 
@@ -250,15 +265,25 @@ export class IncrementalSpeechNormalizer {
   private handlePlainOverflow(): void {
     if (isUrlOrEmailToken(this.token)) {
       this.reportLimit('url', this.token.length);
-      this.token = '';
+      this.resetToken();
       this.mode = 'discard-token';
       return;
     }
 
-    const safe = sliceGraphemes(this.token, 0, this.maxPendingChars);
+    const graphemes = graphemeLength(this.token);
+    if (graphemes === 1 && this.tokenCodePoints <= this.maxPendingChars * 4) {
+      // A combining sequence can span many code points. Check again only
+      // when it reaches the hard guard, even if it is still a single cluster.
+      this.nextTokenCheck = this.maxPendingChars * 4;
+      return;
+    }
+    const count = Math.min(Math.max(1, graphemes - 1), this.maxPendingChars);
+    const safe = sliceGraphemes(this.token, 0, count);
     this.emit(this.normalizeToken(safe));
-    this.token = sliceGraphemes(this.token, this.maxPendingChars);
-    this.reportLimit('plain', safe.length);
+    this.token = this.token.slice(safe.length);
+    this.tokenCodePoints = Array.from(this.token).length;
+    this.nextTokenCheck = this.maxPendingChars;
+    this.reportLimit('plain', 0);
   }
 
   private reportLimit(construct: SpeechDiagnostic['construct'], discardedCharacters: number): void {
@@ -287,7 +312,8 @@ function applySyncTransforms(text: string, transforms: readonly SpeechTextTransf
   let result = text;
   for (const transform of transforms) {
     const next = transform(result, { final: true });
-    if (next instanceof Promise) {
+    if (typeof next !== 'string') {
+      void Promise.resolve(next).catch(() => {});
       throw new VoicePipelineError(
         'An asynchronous text transform was used with normalizeForSpeech(); use normalizeSpeechStream() instead',
         'VOICE_TEXT_ASYNC_TRANSFORM'
@@ -306,47 +332,68 @@ export function normalizeForSpeech(text: string, options: NormalizeSpeechOptions
 
 export async function* normalizeSpeechStream(
   input: SpeechTextInput,
-  options: NormalizeSpeechOptions = {}
+  options: NormalizeSpeechOptions = {},
+  signal?: AbortSignal
 ): AsyncIterable<string> {
   const normalizer = new IncrementalSpeechNormalizer(options);
   const transforms = options.transforms ?? [];
 
-  for await (const chunk of toAsyncIterable(input)) {
+  for await (const chunk of toAsyncIterable(input, signal)) {
     let normalized = normalizer.write(chunk);
-    for (const transform of transforms) normalized = await transform(normalized, { final: false });
+    for (const transform of transforms) {
+      if (signal?.aborted) return;
+      normalized = await transform(normalized, { final: false, ...(signal ? { signal } : {}) });
+    }
     if (normalized) yield normalized;
   }
 
+  if (signal?.aborted) return;
   let final = normalizer.end();
-  for (const transform of transforms) final = await transform(final, { final: true });
+  for (const transform of transforms) {
+    if (signal?.aborted) return;
+    final = await transform(final, { final: true, ...(signal ? { signal } : {}) });
+  }
   if (final) yield final;
 }
 
-export async function* toAsyncIterable(input: SpeechTextInput): AsyncIterable<string> {
-  if (typeof (input as ReadableStream<string>).getReader === 'function') {
-    const reader = (input as ReadableStream<string>).getReader();
-    let completed = false;
-    try {
-      while (true) {
-        const next = await reader.read();
-        if (next.done) {
-          completed = true;
-          return;
-        }
-        yield next.value;
-      }
-    } finally {
-      if (!completed) {
-        try {
-          await reader.cancel('speech-text-consumer-cancelled');
-        } catch {
-          // Local iteration has already stopped.
-        }
-      }
-      reader.releaseLock();
-    }
-    return;
-  }
+async function* toAsyncIterable(
+  input: SpeechTextInput,
+  signal?: AbortSignal
+): AsyncIterable<string> {
+  const reader =
+    typeof (input as ReadableStream<string>).getReader === 'function'
+      ? (input as ReadableStream<string>).getReader()
+      : undefined;
+  const iterator = reader ? undefined : (input as AsyncIterable<string>)[Symbol.asyncIterator]();
+  let finished = false;
 
-  yield* input as AsyncIterable<string>;
+  const cancel = () => {
+    if (finished) return;
+    finished = true;
+    try {
+      const cleanup = reader
+        ? reader.cancel(signal?.reason ?? 'speech-text-consumer-cancelled')
+        : iterator?.return?.();
+      void Promise.resolve(cleanup).catch(() => {});
+    } catch {
+      // Local iteration can stop even if the provider rejects cancellation.
+    }
+  };
+
+  signal?.addEventListener('abort', cancel, { once: true });
+  try {
+    if (signal?.aborted) cancel();
+    while (!finished) {
+      const next = reader ? await reader.read() : await iterator?.next();
+      if (!next || next.done) {
+        finished = true;
+        return;
+      }
+      if (!finished) yield next.value;
+    }
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+    cancel();
+    reader?.releaseLock();
+  }
 }

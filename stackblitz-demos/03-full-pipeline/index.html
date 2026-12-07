@@ -1,539 +1,81 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>vocal-stack - Full Pipeline Demo</title>
-  <style>
-    * {
-      margin: 0;
-      padding: 0;
-      box-sizing: border-box;
-    }
-
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
-      background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
-      min-height: 100vh;
-      padding: 20px;
-    }
-
-    .container {
-      max-width: 1200px;
-      margin: 0 auto;
-    }
-
-    .header {
-      text-align: center;
-      color: white;
-      margin-bottom: 40px;
-    }
-
-    .header h1 {
-      font-size: 2.5em;
-      margin-bottom: 10px;
-    }
-
-    .header p {
-      font-size: 1.2em;
-      opacity: 0.9;
-    }
-
-    .demo-card {
-      background: white;
-      border-radius: 12px;
-      padding: 30px;
-      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
-      margin-bottom: 20px;
-    }
-
-    .pipeline-visual {
-      display: flex;
-      align-items: center;
-      justify-content: space-around;
-      padding: 30px;
-      background: #f8f9fa;
-      border-radius: 12px;
-      margin-bottom: 30px;
-      flex-wrap: wrap;
-      gap: 15px;
-    }
-
-    .pipeline-step {
-      text-align: center;
-      padding: 20px;
-      background: white;
-      border-radius: 8px;
-      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-      min-width: 120px;
-      transition: all 0.3s;
-    }
-
-    .pipeline-step.active {
-      transform: scale(1.1);
-      box-shadow: 0 4px 16px rgba(79, 172, 254, 0.5);
-      border: 2px solid #4facfe;
-    }
-
-    .pipeline-step-icon {
-      font-size: 2.5em;
-      margin-bottom: 10px;
-    }
-
-    .pipeline-step-label {
-      font-weight: 600;
-      color: #333;
-      font-size: 0.9em;
-    }
-
-    .pipeline-arrow {
-      font-size: 2em;
-      color: #999;
-    }
-
-    .section {
-      margin-bottom: 25px;
-    }
-
-    .section-title {
-      font-size: 1.2em;
-      font-weight: 600;
-      margin-bottom: 15px;
-      color: #333;
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
-
-    .btn {
-      padding: 14px 28px;
-      border: none;
-      border-radius: 8px;
-      font-size: 15px;
-      font-weight: 600;
-      cursor: pointer;
-      transition: all 0.3s;
-      width: 100%;
-    }
-
-    .btn-primary {
-      background: #4facfe;
-      color: white;
-    }
-
-    .btn-primary:hover:not(:disabled) {
-      background: #3a9be5;
-      transform: translateY(-2px);
-      box-shadow: 0 4px 12px rgba(79, 172, 254, 0.4);
-    }
-
-    .btn-primary:disabled {
-      opacity: 0.5;
-      cursor: not-allowed;
-    }
-
-    .button-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 12px;
-    }
-
-    .btn-danger {
-      background: #dc2626;
-      color: white;
-    }
-
-    .btn-danger:hover:not(:disabled) {
-      background: #b91c1c;
-      transform: translateY(-2px);
-      box-shadow: 0 4px 12px rgba(220, 38, 38, 0.3);
-    }
-
-    .btn-danger:disabled {
-      opacity: 0.45;
-      cursor: not-allowed;
-    }
-
-    .btn-secondary {
-      background: #0f172a;
-      color: white;
-    }
-
-    .btn-secondary:hover:not(:disabled) {
-      background: #1e293b;
-      transform: translateY(-2px);
-    }
-
-    .btn-secondary:disabled {
-      opacity: 0.45;
-      cursor: not-allowed;
-    }
-
-    .trace-actions {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 12px;
-      margin-top: 15px;
-    }
-
-    .file-button {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-
-    .file-button input {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-      clip: rect(0 0 0 0);
-    }
-
-    .trace-output {
-      margin-top: 12px;
-      padding: 12px 16px;
-      border-radius: 8px;
-      background: #f8fafc;
-      color: #475569;
-      font-family: 'Monaco', 'Courier New', monospace;
-      font-size: 13px;
-    }
-
-    .trace-output[data-tone='completed'] {
-      background: #ecfdf5;
-      color: #047857;
-    }
-
-    .trace-output[data-tone='failed'] {
-      background: #fef2f2;
-      color: #b91c1c;
-    }
-
-    .run-status {
-      margin-top: 12px;
-      padding: 12px 16px;
-      border-radius: 8px;
-      background: #f1f5f9;
-      color: #475569;
-      font-weight: 600;
-      text-align: center;
-    }
-
-    .run-status[data-tone='running'] {
-      background: #eff6ff;
-      color: #1d4ed8;
-    }
-
-    .run-status[data-tone='completed'] {
-      background: #ecfdf5;
-      color: #047857;
-    }
-
-    .run-status[data-tone='interrupted'],
-    .run-status[data-tone='failed'] {
-      background: #fef2f2;
-      color: #b91c1c;
-    }
-
-    .output-section {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 20px;
-      margin-bottom: 25px;
-    }
-
-    @media (max-width: 768px) {
-      .output-section {
-        grid-template-columns: 1fr;
-      }
-
-      .button-grid {
-        grid-template-columns: 1fr;
-      }
-
-      .trace-actions {
-        grid-template-columns: 1fr;
-      }
-    }
-
-    .output-box {
-      background: #f8f9fa;
-      border: 2px solid #e0e0e0;
-      border-radius: 8px;
-      padding: 20px;
-      min-height: 150px;
-      font-family: 'Monaco', 'Courier New', monospace;
-      font-size: 13px;
-      line-height: 1.8;
-    }
-
-    .output-box h3 {
-      font-size: 1em;
-      margin-bottom: 10px;
-      color: #666;
-      font-family: -apple-system, sans-serif;
-    }
-
-    .chunk {
-      display: inline;
-      padding: 2px 4px;
-      margin: 2px;
-      border-radius: 3px;
-      animation: fadeIn 0.3s;
-    }
-
-    .chunk-text {
-      background: #e3f2fd;
-      color: #1976d2;
-    }
-
-    .chunk-filler {
-      background: #fff3e0;
-      color: #f57c00;
-      font-weight: bold;
-    }
-
-    @keyframes fadeIn {
-      from { opacity: 0; transform: translateY(-5px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-
-    .stats-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-      gap: 15px;
-      padding: 20px;
-      background: #f8f9fa;
-      border-radius: 8px;
-    }
-
-    .stat {
-      text-align: center;
-      padding: 15px;
-      background: white;
-      border-radius: 6px;
-    }
-
-    .stat-value {
-      font-size: 1.8em;
-      font-weight: bold;
-      color: #4facfe;
-    }
-
-    .stat-label {
-      font-size: 0.85em;
-      color: #666;
-      margin-top: 5px;
-    }
-
-    .info-box {
-      background: #e3f2fd;
-      border-left: 4px solid #4facfe;
-      padding: 15px;
-      border-radius: 6px;
-      margin-bottom: 20px;
-    }
-
-    .info-box p {
-      color: #1565c0;
-      line-height: 1.6;
-      margin: 0;
-    }
-
-    .heard-box {
-      background: #f0fdf4;
-      border: 2px solid #bbf7d0;
-      border-radius: 8px;
-      padding: 20px;
-      margin-bottom: 25px;
-    }
-
-    .heard-box h3 {
-      color: #166534;
-      font-size: 1em;
-      margin-bottom: 10px;
-    }
-
-    #heard-output {
-      color: #14532d;
-      line-height: 1.6;
-    }
-
-    .footer {
-      text-align: center;
-      color: white;
-      margin-top: 30px;
-      opacity: 0.8;
-    }
-
-    .footer a {
-      color: white;
-      text-decoration: underline;
-    }
-  </style>
-</head>
-<body>
-  <div class="container">
-    <div class="header">
-      <h1>vocal-stack</h1>
-      <p>Interactive voice reliability demo</p>
-    </div>
-
-    <div class="demo-card">
-      <div class="info-box">
-        <p>
-          <strong>V2 reliability pipeline:</strong> Model deltas flow through incremental normalization,
-          speech segmentation, playback acknowledgement, and privacy-safe telemetry. Run the full
-          response or interrupt it to see why generated text is not the same as heard text.
-        </p>
-      </div>
-
-      <div class="pipeline-visual">
-        <div class="pipeline-step" id="step-llm">
-          <div class="pipeline-step-icon">🤖</div>
-          <div class="pipeline-step-label">LLM Stream</div>
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Exercise Vocal Stack streaming text, playback acknowledgement, barge-in, and trace replay with synthetic data.">
+    <title>Vocal Stack · Voice reliability demo</title>
+    <link rel="stylesheet" href="./style.css">
+  </head>
+  <body>
+    <main class="workspace">
+      <header class="masthead">
+        <div>
+          <p class="product-name">VOCAL STACK</p>
+          <h1>Voice turn inspector</h1>
+          <p class="intro">Stream a sample response and see exactly what was confirmed as played.</p>
         </div>
-        <div class="pipeline-arrow">→</div>
-        <div class="pipeline-step" id="step-sanitizer">
-          <div class="pipeline-step-icon">🧹</div>
-          <div class="pipeline-step-label">Normalizer</div>
-        </div>
-        <div class="pipeline-arrow">→</div>
-        <div class="pipeline-step" id="step-flow">
-          <div class="pipeline-step-icon">⚡</div>
-          <div class="pipeline-step-label">Segmenter</div>
-        </div>
-        <div class="pipeline-arrow">→</div>
-        <div class="pipeline-step" id="step-monitor">
-          <div class="pipeline-step-icon">📊</div>
-          <div class="pipeline-step-label">Telemetry</div>
-        </div>
-        <div class="pipeline-arrow">→</div>
-        <div class="pipeline-step" id="step-tts">
-          <div class="pipeline-step-icon">🔊</div>
-          <div class="pipeline-step-label">TTS Ready</div>
-        </div>
-      </div>
+        <p class="mode-label">Synthetic input · simulated playback</p>
+      </header>
 
-      <div class="section">
-        <div class="button-grid">
-          <button type="button" class="btn btn-primary" id="start-btn" onclick="startPipeline()">
-            Run complete turn
-          </button>
-          <button
-            type="button"
-            class="btn btn-danger"
-            id="interrupt-btn"
-            onclick="interruptPipeline()"
-            disabled
-          >
-            Interrupt for barge-in
-          </button>
-        </div>
-        <div class="run-status" id="run-status" role="status" aria-live="polite" data-tone="idle">
-          Ready. Run the turn, then interrupt at any point.
-        </div>
-      </div>
-
-      <div class="output-section">
-        <div class="output-box">
-          <h3>Raw model deltas</h3>
-          <div id="raw-output"></div>
-        </div>
-        <div class="output-box">
-          <h3>Speakable segments sent to TTS</h3>
-          <div id="clean-output"></div>
-        </div>
-      </div>
-
-      <div class="heard-box">
-        <h3>Confirmed heard text</h3>
-        <div id="heard-output">Run the demo to reconstruct acknowledged playback.</div>
-      </div>
-
-      <div class="section">
-        <div class="section-title">Record once, replay forever</div>
-        <div class="info-box">
-          <p id="trace-summary">
-            Complete or interrupt a turn to create a versioned trace. This demo opts into mock text;
-            production recorders omit speech content by default.
-          </p>
-        </div>
-        <div class="trace-actions">
-          <button
-            type="button"
-            class="btn btn-secondary"
-            id="download-trace-btn"
-            onclick="downloadTrace()"
-            disabled
-          >
-            Download trace
-          </button>
-          <button
-            type="button"
-            class="btn btn-secondary"
-            id="replay-trace-btn"
-            onclick="replayTrace()"
-            disabled
-          >
-            Replay last trace
-          </button>
-          <label class="btn btn-secondary file-button" for="trace-file">
-            Upload trace
-            <input
-              id="trace-file"
-              type="file"
-              accept=".json,.jsonl,application/json"
-              onchange="loadTraceFile(this)"
-            >
-          </label>
-        </div>
-        <div class="trace-output" id="replay-output" data-tone="idle" aria-live="polite">
-          A replay uses virtual time and makes no provider calls.
-        </div>
-      </div>
-
-      <div class="section">
-        <div class="section-title">Turn result and metrics</div>
-        <div class="stats-grid" id="stats" style="display: none;">
-          <div class="stat">
-            <div class="stat-value" id="stat-outcome">—</div>
-            <div class="stat-label">Outcome</div>
-          </div>
-          <div class="stat">
-            <div class="stat-value" id="stat-generated">0</div>
-            <div class="stat-label">Generated characters</div>
-          </div>
-          <div class="stat">
-            <div class="stat-value" id="stat-heard">0</div>
-            <div class="stat-label">Acknowledged characters</div>
-          </div>
-          <div class="stat">
-            <div class="stat-value" id="stat-ttft">0ms</div>
-            <div class="stat-label">First Input Delta</div>
-          </div>
-          <div class="stat">
-            <div class="stat-value" id="stat-segments">0</div>
-            <div class="stat-label">Speech segments</div>
-          </div>
-          <div class="stat">
-            <div class="stat-value" id="stat-cues">0</div>
-            <div class="stat-label">Cue requests</div>
+      <section class="card" aria-labelledby="overview-heading">
+        <div class="section-heading">
+          <h2 id="overview-heading">Turn controls</h2>
+          <div class="actions">
+            <button type="button" class="primary" id="start-btn">Run complete turn</button>
+            <button type="button" id="failure-btn">Simulate playback timeout</button>
+            <button type="button" class="danger" id="interrupt-btn" disabled>Interrupt for barge-in</button>
           </div>
         </div>
-      </div>
-    </div>
+        <p class="status" id="run-status" role="status" data-tone="idle">Ready to stream a sample turn.</p>
+      </section>
 
-    <div class="footer">
-      <p>
-        <a href="https://github.com/Gaurav890/vocal-stack" target="_blank">View source</a>
-        ·
-        <a href="https://www.npmjs.com/package/vocal-stack" target="_blank">Install from npm</a>
-      </p>
-    </div>
-  </div>
+      <section class="outputs" aria-label="From generation to playback">
+        <article class="card">
+          <h2>Raw model deltas</h2>
+          <p class="muted">Chunks as they arrived from the source</p>
+          <div class="chunks" id="raw-output"></div>
+        </article>
+        <article class="card">
+          <h2>Speech segments</h2>
+          <p class="muted">Normalized text ready for synthesis</p>
+          <div class="chunks" id="clean-output"></div>
+        </article>
+      </section>
 
-  <script type="module" src="./index.js"></script>
-</body>
+      <section class="card heard" aria-labelledby="heard-heading">
+        <div class="section-heading">
+          <h2 id="heard-heading">Confirmed heard text</h2>
+          <span id="ack-progress" class="muted"></span>
+        </div>
+        <p id="heard-output">Playback acknowledgements will appear here.</p>
+      </section>
+
+      <dl class="metrics card" id="stats" hidden aria-label="Turn metrics">
+        <div><dt>Outcome</dt><dd id="stat-outcome">—</dd></div>
+        <div><dt>Generated characters</dt><dd id="stat-generated">—</dd></div>
+        <div><dt>Acknowledged characters</dt><dd id="stat-heard">—</dd></div>
+        <div><dt>First input delta</dt><dd id="stat-ttft">—</dd></div>
+        <div><dt>Speech segments</dt><dd id="stat-segments">—</dd></div>
+        <div><dt>Stalls detected</dt><dd id="stat-stalls">—</dd></div>
+      </dl>
+
+      <section class="card" aria-labelledby="trace-heading">
+        <div class="section-heading">
+          <h2 id="trace-heading">Trace &amp; replay</h2>
+          <div class="actions">
+            <button type="button" id="download-metadata-btn" disabled>Download metadata</button>
+            <button type="button" id="download-trace-btn" disabled>Download trace</button>
+            <button type="button" id="replay-trace-btn" disabled>Replay last trace</button>
+            <button type="button" id="upload-trace-btn">Upload trace</button>
+            <input id="trace-file" type="file" accept=".json,.jsonl,application/json" hidden>
+          </div>
+        </div>
+        <p class="muted" id="trace-summary">Metadata omits speech. The built-in replay trace contains synthetic text.</p>
+        <p class="muted" id="export-output" role="status" hidden></p>
+        <p class="status trace-status" id="replay-output" role="status" data-tone="idle">Replay runs locally with a virtual clock.</p>
+      </section>
+    </main>
+    <script type="module" src="./index.js"></script>
+  </body>
 </html>

@@ -45,6 +45,14 @@ for (const [module, name] of expected) {
   if (typeof module[name] !== 'function') throw new Error(\`Missing ESM export \${name}\`);
 }
 if (text.normalizeForSpeech('**ESM**.') !== 'ESM.') throw new Error('ESM import failed');
+const marker = new root.VoicePipelineError('Adapter failed', 'SUPPLIED_CODE');
+const failure = await turn.createVoicePipeline().startTurn({
+  id: 'cross-entry-error',
+  source: () => { throw marker; },
+}).result;
+if (failure.error !== marker || failure.error.code !== 'SUPPLIED_CODE') {
+  throw new Error('The turn subpath lost a root-imported source error');
+}
 `
   );
   writeFileSync(

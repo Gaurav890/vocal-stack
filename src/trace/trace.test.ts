@@ -62,6 +62,102 @@ function validTrace(): VoiceTrace {
 }
 
 describe('voice trace recording and replay', () => {
+  it('replays a final segment acknowledged before source.completed in a legacy trace', async () => {
+    const clock = new VirtualClock();
+    const recorder = createVoiceTraceRecorder({ content: 'full' });
+    const turn = createVoicePipeline({ clock, trace: { sinks: [recorder] } }).startTurn({
+      id: 'final-segment-ack',
+      source: async function* () {
+        yield 'Done.';
+      },
+    });
+    for await (const event of turn.events) {
+      if (event.type === 'speech.segment') {
+        turn.acknowledgePlayback({ segmentId: event.segment.id, charactersPlayed: 5 });
+      }
+    }
+    const trace = requireTrace(recorder, turn.id);
+    const sourceCompleted = trace.events.find((event) => event.type === 'source.completed');
+    const acknowledged = trace.events.find((event) => event.type === 'playback.acknowledged');
+    const ended = trace.events.find((event) => event.type === 'turn.ended');
+    if (!sourceCompleted || !acknowledged || !ended) throw new Error('Expected completed trace');
+    const legacyTrace: VoiceTrace = {
+      ...trace,
+      events: [
+        ...trace.events.filter(
+          (event) =>
+            event.type !== 'source.completed' &&
+            event.type !== 'playback.acknowledged' &&
+            event.type !== 'turn.ended'
+        ),
+        acknowledged,
+        sourceCompleted,
+        ended,
+      ].map((event, sequence) => ({ ...event, sequence })),
+    };
+    const plan = scenarioFromTrace(legacyTrace);
+    const replay = await runVoiceScenario({
+      pipeline: createVoicePipeline({ clock: new VirtualClock(), ...plan.pipelineOptions }),
+      timeline: plan.timeline,
+    });
+    expectVoiceScenario(replay).toHaveOutcome('completed').toHaveHeardText('Done.');
+  });
+
+  it('replays an acknowledgement timeout after the source finishes', async () => {
+    const recorder = createVoiceTraceRecorder({ content: 'full' });
+    const original = await runVoiceScenario({
+      pipeline: createVoicePipeline({
+        clock: new VirtualClock(),
+        playback: { timeoutMs: 80 },
+        text: replayTextConfig,
+        trace: { sinks: [recorder] },
+      }),
+      turnId: 'playback-timeout',
+      timeline: [
+        { atMs: 0, type: 'delta', text: 'First sentence. Second sentence. ' },
+        { atMs: 10, type: 'source.complete' },
+        { atMs: 40, type: 'playback.ack', segment: 0, charactersPlayed: 16 },
+      ],
+    });
+    expect(original.turn).toMatchObject({
+      heardText: 'First sentence. ',
+      error: { code: 'VOICE_PLAYBACK_TIMEOUT' },
+    });
+    expect(original.settledInMs).toBe(80);
+    const plan = scenarioFromTrace(requireTrace(recorder, 'playback-timeout'));
+    const replay = await runVoiceScenario({
+      pipeline: createVoicePipeline({ clock: new VirtualClock(), ...plan.pipelineOptions }),
+      timeline: plan.timeline,
+    });
+    expectVoiceScenario(replay).toHaveHeardText(original.turn.heardText).toHaveNoPendingTimers();
+    expect(replay.turn.error?.code).toBe(original.turn.error?.code);
+  });
+
+  it('sends only metadata to a generic sink and the trace error handler', async () => {
+    const generic = vi.fn((_event: VoiceTraceEvent) => {});
+    const optedIn = vi.fn((event: VoiceTraceEvent) => {
+      if (event.type === 'input.delta') throw new Error('Logging failed');
+    });
+    const onSinkError = vi.fn();
+    const turn = createVoicePipeline({
+      trace: {
+        sinks: [{ record: generic }, { record: optedIn, captureContent: true }],
+        onSinkError,
+      },
+    }).startTurn({
+      id: 'privacy',
+      source: async function* () {
+        yield 'Invented confidential text.';
+      },
+    });
+    await turn.result;
+    expect(JSON.stringify(generic.mock.calls)).not.toContain('Invented confidential');
+    expect(JSON.stringify(onSinkError.mock.calls.map(([failure]) => failure.event))).not.toContain(
+      'Invented confidential'
+    );
+    expect(JSON.stringify(optedIn.mock.calls)).toContain('Invented confidential');
+  });
+
   it('records a full interrupted turn and replays its heard text deterministically', async () => {
     const clock = new VirtualClock();
     const recorder = createVoiceTraceRecorder({ content: 'full' });
@@ -224,6 +320,56 @@ describe('voice trace recording and replay', () => {
 });
 
 describe('voice trace limits and validation', () => {
+  it('rejects non-schema data in metadata exports and imports', () => {
+    const trace = validTrace();
+    const started = trace.events[0];
+    const completed = trace.events[1];
+    for (const input of [
+      { ...trace, transcript: 'Synthetic private text' },
+      { ...trace, events: [started, { ...completed, transcript: 'Synthetic private text' }] },
+      { ...trace, configuration: { ...trace.configuration, transcript: 'Synthetic private text' } },
+    ]) {
+      expect(() => parseVoiceTraceJson(JSON.stringify(input))).toThrow(
+        'outside the versioned schema'
+      );
+      expect(() => exportVoiceTraceJson(input as VoiceTrace)).toThrow(
+        'outside the versioned schema'
+      );
+    }
+  });
+
+  it('bounds retained text and marks export as truncated', async () => {
+    const recorder = createVoiceTraceRecorder({ content: 'full', maxContentCodeUnitsPerTurn: 8 });
+    const turn = createVoicePipeline({ trace: { sinks: [recorder] } }).startTurn({
+      id: 'text-bound',
+      source: async function* () {
+        yield 'A response beyond the bound.';
+      },
+    });
+    await turn.result;
+    const trace = requireTrace(recorder, 'text-bound');
+    expect(trace.truncated).toBe(true);
+    expect(trace.outcome).toBe('completed');
+    expect(exportVoiceTraceJson(trace)).not.toContain('beyond the bound');
+  });
+
+  it('keeps prior snapshots and caller mutations independent of stored events', async () => {
+    const recorder = createVoiceTraceRecorder();
+    await createVoicePipeline({ trace: { sinks: [recorder] } }).startTurn({
+      id: 'snapshot',
+      source: async function* () {},
+    }).result;
+    const snapshot = requireTrace(recorder, 'snapshot');
+    Object.assign(snapshot.configuration.text, { targetChars: 500 });
+    const started = snapshot.events[0];
+    if (started?.type === 'turn.started')
+      Object.assign(started.configuration.text, { locale: 'fr' });
+    expect(requireTrace(recorder, 'snapshot').configuration.text.targetChars).toBe(120);
+    expect(requireTrace(recorder, 'snapshot').events[0]).toMatchObject({
+      configuration: { text: { locale: 'en' } },
+    });
+  });
+
   it('bounds stored events, preserves the terminal event, and rejects truncated replay', async () => {
     const recorder = createVoiceTraceRecorder({ content: 'full', maxEventsPerTurn: 3 });
     const clock = new VirtualClock();
@@ -354,7 +500,10 @@ describe('voice trace limits and validation', () => {
         durationMs: 1,
         content: 'none',
         configuration: started.configuration,
-        events: [started, { ...started, type: 'source.completed', sequence: 0 }],
+        events: [
+          started,
+          { type: 'source.completed', turnId: started.turnId, atMs: started.atMs, sequence: 0 },
+        ],
         truncated: false,
       })
     ).toThrow('increasing sequence');
