@@ -18,6 +18,8 @@ export interface SpeechDiagnostic {
 
 export interface SpeechTransformContext {
   readonly final: boolean;
+  /** The turn signal is available when a pipeline runs the transform. */
+  readonly signal?: AbortSignal;
 }
 
 export type SpeechTextTransform = (

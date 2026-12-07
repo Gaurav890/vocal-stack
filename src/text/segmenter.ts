@@ -1,5 +1,6 @@
 import { VoicePipelineError } from '../errors';
-import { codeUnitIndexAtGrapheme, graphemeLength } from './graphemes';
+import { MAX_TIMER_DELAY_MS } from '../telemetry/clock';
+import { codeUnitIndexAtGrapheme, graphemeLength, validateSpeechLocale } from './graphemes';
 import { normalizeSpeechStream } from './normalizer';
 import type {
   SpeechBoundary,
@@ -26,6 +27,13 @@ export class SpeechSegmenter {
 
   constructor(options: SpeechSegmenterOptions = {}) {
     this.options = { ...DEFAULTS, ...options };
+    try {
+      validateSpeechLocale(this.options.locale);
+    } catch (error) {
+      throw new VoicePipelineError('Speech locale is invalid', 'VOICE_TEXT_INVALID_CONFIG', {
+        cause: error,
+      });
+    }
     if (
       !['balanced', 'source'].includes(this.options.mode) ||
       !Number.isInteger(this.options.minChars) ||
@@ -35,10 +43,12 @@ export class SpeechSegmenter {
       this.options.minChars < 1 ||
       this.options.targetChars < this.options.minChars ||
       this.options.maxChars < this.options.targetChars ||
-      this.options.maxWaitMs < 0
+      this.options.maxWaitMs < 0 ||
+      (this.options.maxWaitMs > MAX_TIMER_DELAY_MS &&
+        this.options.maxWaitMs !== Number.MAX_SAFE_INTEGER)
     ) {
       throw new VoicePipelineError(
-        'Text limits and mode must satisfy balanced|source, integer character limits, 1 <= minChars <= targetChars <= maxChars, and finite maxWaitMs >= 0',
+        'Text limits or speech mode are invalid',
         'VOICE_TEXT_INVALID_CONFIG'
       );
     }
@@ -73,77 +83,96 @@ export class SpeechSegmenter {
   private drainBalanced(): SpeechSegment[] {
     const segments: SpeechSegment[] = [];
     while (this.buffer) {
-      const length = graphemeLength(this.buffer, this.options.locale);
+      const limit = codeUnitIndexAtGrapheme(
+        this.buffer,
+        this.options.maxChars,
+        this.options.locale
+      );
+      const window = this.buffer.slice(0, limit);
+      const length = graphemeLength(window, this.options.locale);
       if (length < this.options.minChars) break;
 
-      const sentence = this.findSentenceBoundary();
+      const sentence = this.findSentenceBoundary(window);
       if (sentence > 0) {
-        segments.push(this.take(sentence, 'sentence', false));
+        segments.push(
+          this.take(this.includeFollowingWhitespace(sentence, limit), 'sentence', false)
+        );
         continue;
       }
 
       if (length >= this.options.targetChars) {
-        const clause = this.findClauseBoundary();
+        const clause = this.findClauseBoundary(window);
         if (clause > 0) {
-          segments.push(this.take(clause, 'clause', false));
+          segments.push(this.take(this.includeFollowingWhitespace(clause, limit), 'clause', false));
           continue;
         }
       }
 
       if (length < this.options.maxChars) break;
 
-      const word = this.lastWhitespaceAtOrBefore(this.options.maxChars);
+      const word = this.lastWhitespace(window);
       if (word > 0) {
         segments.push(this.take(word, 'word', false));
       } else {
-        const end = codeUnitIndexAtGrapheme(
-          this.buffer,
-          this.options.maxChars,
-          this.options.locale
-        );
-        segments.push(this.take(end, 'max-length', false));
+        segments.push(this.take(limit, 'max-length', false));
       }
     }
     return segments;
   }
 
-  private findSentenceBoundary(): number {
-    const expression = /[.!?。！？]+(?:["'’”)\]]*)?(?=\s|$)/gu;
-    for (const match of this.buffer.matchAll(expression)) {
+  private findSentenceBoundary(window: string): number {
+    const expression = /(?:[.!?]+(?=["'’”)\]]*(?:\s|$))|[。！？]+)["'’”)\]]*/gu;
+    for (const match of window.matchAll(expression)) {
       const end = (match.index ?? 0) + match[0].length;
-      const length = graphemeLength(this.buffer.slice(0, end), this.options.locale);
+      if (!/[。！？]/u.test(match[0]) && end === window.length && this.followedByNonWhitespace(end))
+        continue;
+      const length = graphemeLength(window.slice(0, end), this.options.locale);
       if (length >= this.options.minChars && length <= this.options.maxChars) {
-        return this.includeFollowingWhitespace(end);
+        return end;
       }
     }
     return 0;
   }
 
-  private findClauseBoundary(): number {
-    const candidates: Array<{ end: number; distance: number }> = [];
-    const expression = /[,;:，、；：—–](?=\s|$)/gu;
-    for (const match of this.buffer.matchAll(expression)) {
+  private findClauseBoundary(window: string): number {
+    let bestEnd = 0;
+    let bestDistance = Number.POSITIVE_INFINITY;
+    const expression = /(?:[,;:](?=\s|$)|[，、；：—–])/gu;
+    for (const match of window.matchAll(expression)) {
       const end = (match.index ?? 0) + match[0].length;
-      const length = graphemeLength(this.buffer.slice(0, end), this.options.locale);
+      if (/[,;:]/u.test(match[0]) && end === window.length && this.followedByNonWhitespace(end))
+        continue;
+      const length = graphemeLength(window.slice(0, end), this.options.locale);
       if (length >= this.options.minChars && length <= this.options.maxChars) {
-        candidates.push({ end, distance: Math.abs(length - this.options.targetChars) });
+        const distance = Math.abs(length - this.options.targetChars);
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          bestEnd = end;
+        }
       }
     }
-    candidates.sort((left, right) => left.distance - right.distance);
-    return candidates[0] ? this.includeFollowingWhitespace(candidates[0].end) : 0;
+    return bestEnd;
   }
 
   private lastWhitespaceAtOrBefore(graphemes: number): number {
     const limit = codeUnitIndexAtGrapheme(this.buffer, graphemes, this.options.locale);
+    return this.lastWhitespace(this.buffer.slice(0, limit));
+  }
+
+  private followedByNonWhitespace(index: number): boolean {
+    return /\S/u.test(this.buffer.charAt(index));
+  }
+
+  private lastWhitespace(window: string): number {
     let last = 0;
-    for (const match of this.buffer.slice(0, limit).matchAll(/\s+/gu)) {
+    for (const match of window.matchAll(/\s+/gu)) {
       last = (match.index ?? 0) + match[0].length;
     }
     return last;
   }
 
-  private includeFollowingWhitespace(index: number): number {
-    const trailing = this.buffer.slice(index).match(/^\s+/u)?.[0] ?? '';
+  private includeFollowingWhitespace(index: number, limit: number): number {
+    const trailing = this.buffer.slice(index, limit).match(/^\s+/u)?.[0] ?? '';
     return index + trailing.length;
   }
 
@@ -170,30 +199,39 @@ export async function* segmentSpeechStream(
   options: SpeechTextConfig = {}
 ): AsyncIterable<SpeechSegment> {
   const segmenter = new SpeechSegmenter(options);
-  const iterator = normalizeSpeechStream(input, options)[Symbol.asyncIterator]();
+  const controller = new AbortController();
+  const source = normalizeSpeechStream(input, options, controller.signal)[Symbol.asyncIterator]();
+  const maxWaitMs = options.maxWaitMs ?? 250;
   let pendingNext: Promise<IteratorResult<string>> | undefined;
 
-  while (true) {
-    pendingNext ??= iterator.next();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = segmenter.pendingText
-      ? new Promise<'timeout'>((resolve) => {
-          timer = setTimeout(resolve, options.maxWaitMs ?? 250, 'timeout');
-        })
-      : undefined;
-    const next = timeout ? await Promise.race([pendingNext, timeout]) : await pendingNext;
+  try {
+    while (true) {
+      pendingNext ??= source.next();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout =
+        maxWaitMs !== Number.MAX_SAFE_INTEGER && segmenter.pendingText
+          ? new Promise<'timeout'>((resolve) => {
+              timer = setTimeout(resolve, maxWaitMs, 'timeout');
+            })
+          : undefined;
+      const next = await (timeout ? Promise.race([pendingNext, timeout]) : pendingNext).finally(
+        () => {
+          if (timer !== undefined) clearTimeout(timer);
+        }
+      );
 
-    if (next === 'timeout') {
-      yield* segmenter.flushTimeout();
-      continue;
+      if (next === 'timeout') {
+        yield* segmenter.flushTimeout();
+        continue;
+      }
+
+      pendingNext = undefined;
+      if (next.done) break;
+      yield* segmenter.push(next.value);
     }
-
-    if (timer !== undefined) clearTimeout(timer);
-
-    pendingNext = undefined;
-    if (next.done) break;
-    yield* segmenter.push(next.value);
+    yield* segmenter.finish();
+  } finally {
+    controller.abort('speech-text-consumer-cancelled');
+    void Promise.resolve(source.return?.()).catch(() => {});
   }
-
-  yield* segmenter.finish();
 }

@@ -7,7 +7,10 @@ import type { VoiceScenarioStep } from './scenario';
 export interface VoiceTraceScenario {
   readonly turnId: string;
   readonly timeline: readonly VoiceScenarioStep[];
-  readonly pipelineOptions: Pick<VoicePipelineOptions, 'text' | 'stallCues'>;
+  readonly pipelineOptions: Pick<
+    VoicePipelineOptions,
+    'text' | 'stallCues' | 'playback' | 'limits'
+  >;
   /** Replaying the original transformation behavior requires the caller to restore its transforms. */
   readonly requiresTransforms: boolean;
 }
@@ -26,6 +29,8 @@ interface TimelineState {
   hasTerminalAction: boolean;
   hasConsumerCancellation: boolean;
   hasTimeoutFlush: boolean;
+  completionScheduled: boolean;
+  cueText?: string;
 }
 
 function appendInputDelta(
@@ -55,8 +60,23 @@ function appendTurnEnd(
   state: TimelineState
 ): void {
   if (state.hasTerminalAction) return;
+  if (event.errorCode === 'VOICE_PLAYBACK_TIMEOUT' || event.errorCode === 'VOICE_TURN_TIMEOUT') {
+    state.timeline.push({ atMs: event.atMs, type: 'stall' });
+    return;
+  }
+  if (event.errorCode === 'VOICE_PLAYBACK_FAILED') {
+    state.timeline.push({
+      atMs: event.atMs,
+      type: 'playback.error',
+      error: new Error('Recorded playback failure'),
+    });
+    state.hasTerminalAction = true;
+    return;
+  }
   if (event.outcome === 'completed') {
-    state.timeline.push({ atMs: event.atMs, type: 'source.complete' });
+    if (!state.completionScheduled) {
+      state.timeline.push({ atMs: event.atMs, type: 'source.complete' });
+    }
   } else if (event.outcome === 'interrupted') {
     state.timeline.push({ atMs: event.atMs, type: 'interrupt', reason: 'recorded-interruption' });
   } else {
@@ -81,6 +101,7 @@ function appendTraceEvent(event: VoiceTraceEvent, state: TimelineState): void {
       state.timeline.push({ atMs: event.atMs, type: 'stage', marker: event.marker });
       return;
     case 'stall.cue.requested':
+      if (event.text !== undefined) state.cueText ??= event.text;
       state.timeline.push({ atMs: event.atMs, type: 'stall' });
       return;
     case 'playback.acknowledged':
@@ -97,10 +118,18 @@ function appendTraceEvent(event: VoiceTraceEvent, state: TimelineState): void {
         state.timeline.push({ atMs: event.atMs, type: 'speech.flush' });
         state.hasTimeoutFlush = true;
       }
+      if (event.final && !state.completionScheduled) {
+        // Older traces can contain an acknowledgement between the final
+        // segment and source.completed. Reproduce the flush before that ack.
+        state.timeline.push({ atMs: event.atMs, type: 'source.complete' });
+        state.completionScheduled = true;
+      }
       return;
     case 'source.completed':
-      state.timeline.push({ atMs: event.atMs, type: 'source.complete' });
-      state.hasTerminalAction = true;
+      if (!state.completionScheduled) {
+        state.timeline.push({ atMs: event.atMs, type: 'source.complete' });
+        state.completionScheduled = true;
+      }
       return;
     case 'source.failed':
       state.timeline.push({
@@ -134,12 +163,16 @@ export function scenarioFromTrace(
   if (trace.truncated && !options.allowTruncated) {
     throw traceError('Truncated voice traces cannot be replayed safely', 'VOICE_TRACE_TRUNCATED');
   }
+  if (trace.outcome === undefined) {
+    throw traceError('Only settled voice traces can be replayed');
+  }
 
   const state: TimelineState = {
     timeline: [],
     hasTerminalAction: false,
     hasConsumerCancellation: false,
     hasTimeoutFlush: false,
+    completionScheduled: false,
   };
   for (const event of trace.events) appendTraceEvent(event, state);
 
@@ -164,7 +197,14 @@ export function scenarioFromTrace(
         enabled: trace.configuration.stallCues.enabled,
         delayMs: trace.configuration.stallCues.delayMs,
         maxPerTurn: trace.configuration.stallCues.maxPerTurn,
+        ...(state.cueText === undefined ? {} : { text: state.cueText }),
       },
+      ...(trace.configuration.playback === undefined
+        ? {}
+        : { playback: trace.configuration.playback }),
+      ...(trace.configuration.turnTimeoutMs === undefined
+        ? {}
+        : { limits: { timeoutMs: trace.configuration.turnTimeoutMs } }),
     },
     requiresTransforms: trace.configuration.text.hasTransforms,
   };

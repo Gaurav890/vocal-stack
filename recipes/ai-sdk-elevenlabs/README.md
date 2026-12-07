@@ -13,11 +13,14 @@ const turn = pipeline.startTurn({
 await sendSegmentsToElevenLabs(turn, elevenLabsSocket);
 ```
 
-Call `turn.acknowledgePlayback(...)` from the audio player, not when text is submitted to TTS. That
-keeps `heardText` limited to confirmed playback.
+Use `createVoicePipeline({ playback: { timeoutMs: 3_000 } })` for playback-aware completion. Connect
+the socket's audio receiver and the player before starting the turn. The player calls
+`turn.acknowledgePlayback(...)` after it confirms playback. The adapter should stop and clear old
+audio on `turn.signal` and ignore late audio for that turn ID.
 
-The recipe uses balanced segmentation to feed useful context into ElevenLabs and sends the
-documented empty-text message when the turn ends. Configure `chunk_length_schedule` when opening
-the socket; lowering it trades synthesis quality for earlier audio.
+The sender uses `speech.ended` to send the empty-text message after the last segment. The receiver
+can then drain final audio while the turn waits for playback. Interruption or failure closes the
+socket without sending an end-of-input flush. The application owns the audio receiver, alignment,
+and playback queue. This recipe assumes one initialized socket per turn.
 
 Reference: [ElevenLabs realtime TTS](https://elevenlabs.io/docs/eleven-api/guides/how-to/websockets/realtime-tts).

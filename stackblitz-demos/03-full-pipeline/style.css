@@ -1,0 +1,270 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, sans-serif;
+  color: #172436;
+  background: #edf3f7;
+  font-synthesis: none;
+  --border: #d5e0e8;
+  --muted: #4d6071;
+  --accent: #174b6e;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-width: 300px;
+  min-height: 100vh;
+  background: radial-gradient(ellipse at 18% 0%, #deebf2 0, transparent 56%);
+}
+
+.workspace {
+  width: min(1200px, calc(100% - 64px));
+  margin: 0 auto;
+  padding: 32px 0 36px;
+  display: grid;
+  gap: 14px;
+}
+
+.masthead,
+.section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.masthead {
+  padding: 0 2px 4px;
+}
+
+.product-name {
+  margin: 0 0 5px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 760;
+  letter-spacing: 0.14em;
+}
+
+h1 {
+  margin: 0;
+  font-size: clamp(27px, 4vw, 38px);
+  line-height: 1.15;
+  letter-spacing: -0.04em;
+}
+
+.intro,
+.muted,
+.mode-label {
+  color: var(--muted);
+}
+
+.intro {
+  margin: 6px 0 0;
+  font-size: 15px;
+}
+
+.mode-label {
+  flex: none;
+  margin: 0;
+  padding: 7px 11px;
+  border: 1px solid #c8d8e4;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 620;
+}
+
+.card {
+  min-width: 0;
+  margin: 0;
+  padding: 15px 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 2px 4px #142f4310;
+}
+
+h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 720;
+}
+
+.muted {
+  margin: 5px 0 0;
+  font-size: 13px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+button {
+  min-height: 34px;
+  padding: 5px 11px;
+  border: 1px solid #bdcfdc;
+  border-radius: 7px;
+  background: #fff;
+  color: #21374a;
+  font:
+    640 13px system-ui,
+    sans-serif;
+  cursor: pointer;
+}
+
+button:hover:enabled {
+  background: #edf4f8;
+}
+
+button:focus-visible {
+  outline: 2px solid #176c9d;
+  outline-offset: 3px;
+}
+
+button:disabled {
+  color: #586978;
+  background: #f4f7f9;
+  cursor: default;
+}
+
+button.primary:enabled {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+button.danger:enabled {
+  border-color: #a23734;
+  color: #862e2a;
+}
+
+.status {
+  margin: 10px 0 0;
+  padding: 8px 11px;
+  border-radius: 6px;
+  background: #edf3f7;
+  color: #2f485c;
+  font-size: 14px;
+  font-weight: 610;
+  overflow-wrap: anywhere;
+}
+
+.status[data-tone="completed"] {
+  background: #e6f5ec;
+  color: #195237;
+}
+
+.status[data-tone="interrupted"] {
+  background: #ffefd9;
+  color: #713b08;
+}
+
+.status[data-tone="failed"] {
+  background: #fcebea;
+  color: #832d29;
+}
+
+.outputs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.chunks {
+  min-height: 56px;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 4px;
+  margin-top: 10px;
+}
+
+.chunk {
+  max-width: 100%;
+  padding: 2px 5px;
+  border-radius: 4px;
+  color: #234a66;
+  background: #eaf2f8;
+  font:
+    12px / 1.45 ui-monospace,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chunk--cue {
+  color: #713b08;
+  background: #ffefd9;
+}
+
+.heard {
+  background: #f6fbf8;
+  border-color: #cde2d5;
+}
+
+.heard p {
+  margin: 7px 0 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.metrics [id="stat-outcome"] {
+  text-transform: capitalize;
+}
+
+.metrics[hidden] {
+  display: none;
+}
+
+.metrics dt {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.metrics dd {
+  margin: 3px 0 0;
+  font-size: 19px;
+  font-weight: 730;
+  font-variant-numeric: tabular-nums;
+}
+
+.trace-status {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 780px) {
+  .workspace {
+    width: calc(100% - 32px);
+    padding: 20px 0;
+  }
+
+  .masthead,
+  .section-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .outputs {
+    grid-template-columns: 1fr;
+  }
+
+  .metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 420px) {
+  .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

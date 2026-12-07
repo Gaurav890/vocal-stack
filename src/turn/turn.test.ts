@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { VoicePipelineError } from '../errors';
 import { MemoryTelemetrySink } from '../telemetry';
 import { VirtualClock } from '../testing';
+import { countSpeechCharacters } from '../text';
 import { createVoicePipeline } from './pipeline';
 import type { VoiceTurnEvent } from './types';
 
@@ -20,6 +21,254 @@ async function* emptyStream(): AsyncIterable<string> {
 }
 
 describe('VoicePipeline', () => {
+  it('discards speech buffered behind an in-flight event on interruption', async () => {
+    const clock = new VirtualClock();
+    const turn = createVoicePipeline({
+      clock,
+      text: { minChars: 4 },
+      playback: { timeoutMs: 300 },
+    }).startTurn({
+      id: 'discard-queued',
+      source: async function* () {
+        yield 'First sentence. Second sentence. Third sentence. ';
+      },
+    });
+    const iterator = turn.events[Symbol.asyncIterator]();
+    const first = await iterator.next();
+    if (first.done || first.value.type !== 'speech.segment') throw new Error('Expected speech');
+    turn.acknowledgePlayback({ segmentId: first.value.segment.id, charactersPlayed: 5 });
+    await drainMicrotasks();
+    turn.interrupt({ reason: 'barge-in' });
+
+    expect(turn.signal.aborted).toBe(true);
+    expect(await iterator.next()).toMatchObject({
+      value: { type: 'turn.ended', outcome: 'interrupted' },
+    });
+    expect((await iterator.next()).done).toBe(true);
+    expect(await turn.result).toMatchObject({ outcome: 'interrupted', heardText: 'First' });
+    expect(() =>
+      turn.acknowledgePlayback({
+        segmentId: first.value.segment.id,
+        charactersPlayed: 6,
+      })
+    ).toThrow('already ended');
+    expect(clock.pendingTimerCount).toBe(0);
+  });
+
+  it('publishes final playback metrics when the last acknowledgement arrives after EOF', async () => {
+    const clock = new VirtualClock();
+    const sink = new MemoryTelemetrySink();
+    const turn = createVoicePipeline({
+      clock,
+      playback: { timeoutMs: 100 },
+      telemetry: { sinks: [sink] },
+    }).startTurn({
+      id: 'await-playback',
+      source: async function* () {
+        yield 'Read this.';
+      },
+    });
+    const iterator = turn.events[Symbol.asyncIterator]();
+    const speech = await iterator.next();
+    if (speech.done || speech.value.type !== 'speech.segment') throw new Error('Expected speech');
+    expect((await iterator.next()).value).toEqual({ type: 'speech.ended' });
+    expect(sink.getEvents()).toHaveLength(0);
+    clock.advanceBy(24);
+    turn.recordStage({ stage: 'playback', phase: 'first-output' });
+    clock.advanceBy(20);
+    turn.acknowledgePlayback({
+      segmentId: speech.value.segment.id,
+      charactersPlayed: countSpeechCharacters(speech.value.segment.text),
+      audioMs: 20,
+    });
+    const result = await turn.result;
+    expect(result).toMatchObject({
+      outcome: 'completed',
+      acknowledgementConfidence: 'complete',
+      heardText: 'Read this.',
+      metrics: {
+        timeToFirstAudioMs: 24,
+        acknowledgedCharacters: 10,
+        totalDurationMs: 44,
+      },
+    });
+    expect(sink.getEvents().at(-1)).toMatchObject({
+      type: 'turn.metrics',
+      metrics: result.metrics,
+    });
+    expect(turn.signal.aborted).toBe(false);
+    expect(clock.pendingTimerCount).toBe(0);
+  });
+
+  it('times out a missing playback acknowledgement while preserving confirmed speech', async () => {
+    const clock = new VirtualClock();
+    const pipeline = createVoicePipeline({
+      clock,
+      text: { minChars: 4 },
+      playback: { timeoutMs: 100 },
+      limits: { timeoutMs: 1_000 },
+    });
+    const turn = pipeline.startTurn({
+      id: 'missing-ack',
+      source: async function* () {
+        yield 'First sentence. Second sentence.';
+      },
+    });
+    const iterator = turn.events[Symbol.asyncIterator]();
+    const first = await iterator.next();
+    if (first.done || first.value.type !== 'speech.segment') throw new Error('Expected speech');
+    turn.acknowledgePlayback({
+      segmentId: first.value.segment.id,
+      charactersPlayed: countSpeechCharacters(first.value.segment.text),
+    });
+    await iterator.next();
+    expect((await iterator.next()).value).toMatchObject({ type: 'speech.ended' });
+    clock.advanceBy(100);
+
+    expect(await turn.result).toMatchObject({
+      outcome: 'failed',
+      heardText: first.value.segment.text,
+      error: { code: 'VOICE_PLAYBACK_TIMEOUT' },
+    });
+    expect(turn.signal.aborted).toBe(true);
+    expect(clock.pendingTimerCount).toBe(0);
+    expect(pipeline.activeTurnCount).toBe(0);
+  });
+
+  it('fails a provider error while keeping the original cause and aborting the adapter', async () => {
+    const clock = new VirtualClock();
+    const error = new Error('Adapter lost its connection');
+    const turn = createVoicePipeline({ clock, playback: { timeoutMs: 10 } }).startTurn({
+      id: 'playback-error',
+      source: emptyStream,
+    });
+    turn.failPlayback(error);
+    expect(await turn.result).toMatchObject({
+      outcome: 'failed',
+      error: { code: 'VOICE_PLAYBACK_FAILED', cause: error },
+    });
+    expect(turn.signal.aborted).toBe(true);
+    expect(clock.pendingTimerCount).toBe(0);
+  });
+
+  it('bounds stalled sources, queued events, and input and transformed text', async () => {
+    const clock = new VirtualClock();
+    const returned = vi.fn();
+    const stalled = createVoicePipeline({ clock, limits: { timeoutMs: 10 } }).startTurn({
+      id: 'deadline',
+      source: () => ({
+        [Symbol.asyncIterator]: () => ({
+          next: () => new Promise<IteratorResult<string>>(() => {}),
+          return: async () => {
+            returned();
+            throw new Error('Provider rejected cancellation');
+          },
+        }),
+      }),
+    });
+    await drainMicrotasks();
+    clock.advanceBy(10);
+    expect(await stalled.result).toMatchObject({ error: { code: 'VOICE_TURN_TIMEOUT' } });
+    expect(returned).toHaveBeenCalledOnce();
+    expect(clock.pendingTimerCount).toBe(0);
+
+    const queue = createVoicePipeline({
+      text: { minChars: 4 },
+      limits: { maxQueuedEvents: 1 },
+    }).startTurn({
+      id: 'queue',
+      source: async function* () {
+        yield 'First. Second. Third.';
+      },
+    });
+    expect(await queue.result).toMatchObject({ error: { code: 'VOICE_TURN_QUEUE_LIMIT' } });
+    expect(await collectTurnEvents(queue.events)).toEqual([
+      { type: 'turn.ended', outcome: 'failed', errorCode: 'VOICE_TURN_QUEUE_LIMIT' },
+    ]);
+
+    for (const transforms of [[], [() => 'oversized text']]) {
+      const bounded = createVoicePipeline({
+        limits: { maxTextCodeUnits: 5 },
+        text: { transforms },
+      }).startTurn({
+        id: 'text-limit',
+        source: async function* () {
+          yield transforms.length ? 'Hi' : 'Too long';
+        },
+      });
+      expect(await bounded.result).toMatchObject({ error: { code: 'VOICE_TURN_TEXT_LIMIT' } });
+    }
+  });
+
+  it('cancels and releases a web reader when a transform fails', async () => {
+    const cancel = vi.fn();
+    const stream = new ReadableStream<string>({
+      start(controller) {
+        controller.enqueue('Hello ');
+      },
+      cancel,
+    });
+    const turn = createVoicePipeline({
+      text: {
+        transforms: [
+          () => {
+            throw new Error('Transform rejected input');
+          },
+        ],
+      },
+    }).startTurn({ id: 'reader-transform', source: () => stream });
+    expect(await turn.result).toMatchObject({ error: { code: 'VOICE_TRANSFORM_FAILED' } });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(stream.locked).toBe(false);
+  });
+
+  it('stops a pending transform locally and suppresses the remaining chain', async () => {
+    const readerCancelled = vi.fn(() => new Promise<void>(() => {}));
+    const lastTransform = vi.fn((text: string) => text);
+    let transformSignal: AbortSignal | undefined;
+    let rejectTransform!: (error: Error) => void;
+    const stream = new ReadableStream<string>({
+      start(controller) {
+        controller.enqueue('Pending text ');
+      },
+      cancel: readerCancelled,
+    });
+    const turn = createVoicePipeline({
+      text: {
+        transforms: [
+          (_text, { signal }) => {
+            transformSignal = signal;
+            return new Promise<string>((_, reject) => {
+              rejectTransform = reject;
+            });
+          },
+          lastTransform,
+        ],
+      },
+    }).startTurn({ id: 'transform-interrupt', source: () => stream });
+    await vi.waitFor(() => expect(transformSignal).toBe(turn.signal));
+    turn.interrupt({ reason: 'barge-in' });
+    expect(await turn.result).toMatchObject({ outcome: 'interrupted', emittedSegments: [] });
+    expect(readerCancelled).toHaveBeenCalledOnce();
+    expect(stream.locked).toBe(false);
+    rejectTransform(new Error('Provider eventually rejected'));
+    await drainMicrotasks();
+    expect(lastTransform).not.toHaveBeenCalled();
+  });
+
+  it('counts generated graphemes across chunk boundaries', async () => {
+    const turn = createVoicePipeline().startTurn({
+      id: 'grapheme-count',
+      source: async function* () {
+        yield 'e';
+        yield '\u0301';
+        yield '\uD83D';
+        yield '\uDE42';
+      },
+    });
+    expect((await turn.result).metrics).toMatchObject({ chunkCount: 4, generatedCharacters: 2 });
+  });
+
   it('completes a turn and reconstructs only acknowledged speech', async () => {
     const pipeline = createVoicePipeline();
     const turn = pipeline.startTurn({
@@ -197,7 +446,7 @@ describe('VoicePipeline', () => {
     const turn = createVoicePipeline({ text: { minChars: 5 } }).startTurn({
       id: 'complete-ack',
       source: async function* () {
-        yield 'Fully heard.';
+        yield 'Fully heard. ';
         await new Promise<void>((resolve) => {
           release = resolve;
         });
@@ -306,6 +555,7 @@ describe('VoicePipeline', () => {
     const eventsPromise = collectTurnEvents(turn.events);
     await drainMicrotasks();
     clock.advanceTo(250);
+    await drainMicrotasks();
     turn.interrupt({ reason: 'done' });
     const events = await eventsPromise;
     expect(events.filter((event) => event.type === 'stall.cue.requested')).toHaveLength(2);
@@ -338,7 +588,12 @@ describe('VoicePipeline', () => {
       onDiagnostic: () => {
         throw new Error('listener');
       },
-      telemetry: { onSinkError: (failure) => failures.push(failure) },
+      telemetry: {
+        onSinkError: (failure) => {
+          failures.push(failure);
+          throw new Error('Error reporter also failed');
+        },
+      },
     }).startTurn({
       id: 'diagnostic',
       source: async function* () {
@@ -349,6 +604,29 @@ describe('VoicePipeline', () => {
     expect(result.outcome).toBe('completed');
     expect(result.diagnostics.length).toBeGreaterThan(0);
     expect(failures).toHaveLength(result.diagnostics.length);
+  });
+
+  it('isolates rejected diagnostic and error callbacks', async () => {
+    const failedNotification = vi.fn(async () => {
+      throw new Error('Async error handler rejected');
+    });
+    const turn = createVoicePipeline({
+      text: { maxPendingChars: 32 },
+      onDiagnostic: async () => {
+        throw new Error('Async diagnostic observer rejected');
+      },
+      telemetry: { onSinkError: failedNotification },
+    }).startTurn({
+      id: 'async-diagnostic',
+      source: async function* () {
+        yield '[';
+      },
+    });
+    expect(await turn.result).toMatchObject({ outcome: 'completed' });
+    expect(failedNotification).toHaveBeenCalledWith({
+      source: 'diagnostic-listener',
+      error: expect.any(Error),
+    });
   });
 
   it('isolates synchronous and asynchronous telemetry sink failures', async () => {

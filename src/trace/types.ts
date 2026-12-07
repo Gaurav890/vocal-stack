@@ -22,6 +22,8 @@ export interface VoiceTraceConfiguration {
     readonly delayMs: number;
     readonly maxPerTurn: number;
   };
+  readonly playback?: { readonly timeoutMs: number };
+  readonly turnTimeoutMs?: number;
 }
 
 export interface VoiceTraceEventBase {
@@ -106,11 +108,13 @@ export interface VoiceTrace {
   readonly events: readonly VoiceTraceEvent[];
   readonly outcome?: VoiceTurnOutcome;
   readonly errorCode?: string;
-  /** True when the recorder reached its configured per-turn event limit. */
+  /** True when the recorder omitted events or speech content. */
   readonly truncated: boolean;
 }
 
 export interface VoiceTraceSink {
+  /** Explicitly opt in to receiving raw speech. Generic sinks receive metadata by default. */
+  readonly captureContent?: boolean;
   record(event: VoiceTraceEvent): void | Promise<void>;
 }
 
@@ -139,4 +143,6 @@ export interface VoiceTraceRecorderOptions {
   readonly maxEventsPerTurn?: number;
   /** Maximum completed traces retained in memory. Defaults to 100. */
   readonly maxStoredTraces?: number;
+  /** Maximum UTF-16 code units of stored speech per turn. Defaults to 128,000. */
+  readonly maxContentCodeUnitsPerTurn?: number;
 }

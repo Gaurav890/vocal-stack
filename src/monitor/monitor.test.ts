@@ -87,6 +87,23 @@ describe('VoiceAuditor', () => {
   });
 
   describe('automatic stream tracking', () => {
+    it('releases a tracked ID and records interruption when a consumer stops early', async () => {
+      const auditor = new VoiceAuditor();
+      async function* input() {
+        yield 'One chunk';
+        yield 'Unused chunk';
+      }
+      const wrapped = auditor.track('interrupted', input())[Symbol.asyncIterator]();
+      await wrapped.next();
+      await wrapped.return?.();
+      expect(auditor.getMetrics()[0]).toMatchObject({
+        completed: false,
+        outcome: 'interrupted',
+        metrics: { chunkCount: 1 },
+      });
+      expect(() => auditor.startTracking('interrupted')).not.toThrow();
+      auditor.completeTracking('interrupted');
+    });
     it('should track async iterable automatically', async () => {
       const auditor = new VoiceAuditor();
 

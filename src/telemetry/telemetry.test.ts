@@ -5,6 +5,23 @@ import { TurnTelemetryRecorder } from './recorder';
 import type { TelemetrySinkError } from './types';
 
 describe('TurnTelemetryRecorder', () => {
+  it('bounds stored stage records and retains the first start for an operation', () => {
+    const clock = new VirtualClock();
+    const sink = new MemoryTelemetrySink();
+    const recorder = new TurnTelemetryRecorder('stage-budget', clock, [sink], () => {}, 1);
+    recorder.recordStage({ stage: 'tool', phase: 'start', operationId: 'one' });
+    clock.advanceTo(5);
+    recorder.recordStage({ stage: 'tool', phase: 'start', operationId: 'one' });
+    recorder.recordStage({ stage: 'tool', phase: 'start', operationId: 'two' });
+    clock.advanceTo(10);
+    recorder.recordStage({ stage: 'tool', phase: 'end', operationId: 'one', at: Number.NaN });
+    expect(recorder.finish('completed')).toMatchObject({
+      droppedStageRecords: 1,
+      stageDurations: [{ operationId: 'one', durationMs: 10 }],
+    });
+    expect(sink.getEvents()).toHaveLength(5);
+  });
+
   it('derives stage and turn metrics from provider markers', () => {
     const clock = new VirtualClock({ wallEpochMs: 10_000 });
     const sink = new MemoryTelemetrySink();

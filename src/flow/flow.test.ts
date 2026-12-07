@@ -411,6 +411,37 @@ describe('FlowController', () => {
 });
 
 describe('FlowController interruption regressions', () => {
+  it('releases an interrupted iterator before reading another chunk and can be reused', async () => {
+    const returned = vi.fn();
+    const read = vi.fn(async () => ({ done: false as const, value: 'First chunk' }));
+    const controller = new FlowController();
+    const wrapped = controller
+      .wrap({
+        [Symbol.asyncIterator]: () => ({
+          next: read,
+          return: async () => {
+            returned();
+            return { done: true, value: undefined };
+          },
+        }),
+      })
+      [Symbol.asyncIterator]();
+    expect(await wrapped.next()).toMatchObject({ value: 'First chunk' });
+    controller.interrupt();
+    expect((await wrapped.next()).done).toBe(true);
+    expect(read).toHaveBeenCalledOnce();
+    expect(returned).toHaveBeenCalledOnce();
+    const next = controller
+      .wrap({
+        async *[Symbol.asyncIterator]() {
+          yield 'Recovered';
+        },
+      })
+      [Symbol.asyncIterator]();
+    expect(await next.next()).toMatchObject({ value: 'Recovered' });
+    await next.return?.();
+  });
+
   it('settles a pending next call immediately on interrupt', async () => {
     const returned = vi.fn();
     const source: AsyncIterable<string> = {

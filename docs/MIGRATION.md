@@ -35,3 +35,14 @@ tracked streams are now recorded as failed instead of completed.
 
 The minimum Node.js version is 22. Browser consumers should use the ESM export. CommonJS remains
 available on Node.js.
+
+## Playback-aware turns and trace sinks
+
+For production integrations, see [the playback contract and rollout guide](PRODUCTION.md).
+The opt-in `playback` setting keeps a turn active until every emitted segment is acknowledged or the
+playback deadline expires. Use the turn's signal to stop synthesis and clear buffered audio when
+the turn fails or is interrupted. With this setting, an acknowledgement belongs to an active turn.
+
+Custom trace sinks that require speech must set `captureContent: true`. The built-in `redacted`
+and `full` recorders already opt in. Trace validators reject custom fields under the stable schema.
+Keep application-specific metadata in the enclosing log or incident record.

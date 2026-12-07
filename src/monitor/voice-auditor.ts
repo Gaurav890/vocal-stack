@@ -146,6 +146,7 @@ export class VoiceAuditor {
   ): AsyncIterable<string> {
     this.startTracking(id, tags);
 
+    let outcome: VoiceMetric['outcome'] = 'interrupted';
     let firstChunk = true;
     try {
       for await (const chunk of input) {
@@ -157,14 +158,19 @@ export class VoiceAuditor {
         }
         yield chunk;
       }
-      this.completeTracking(id);
+      outcome = 'completed';
     } catch (error) {
-      this.failTracking(id);
+      outcome = 'failed';
       throw error;
+    } finally {
+      if (this.activeMetrics.has(id)) {
+        if (outcome === 'completed') this.completeTracking(id);
+        else this.finishUnsuccessfulTracking(id, outcome);
+      }
     }
   }
 
-  private failTracking(id: string): VoiceMetric {
+  private finishUnsuccessfulTracking(id: string, outcome: 'interrupted' | 'failed'): void {
     const metric = this.activeMetrics.get(id);
     if (!metric) throw new MonitorError(`No active metric found for id ${id}`);
 
@@ -173,7 +179,7 @@ export class VoiceAuditor {
     const failed: VoiceMetric = {
       ...metric,
       completed: false,
-      outcome: 'failed',
+      outcome,
       metrics: {
         ...metric.metrics,
         totalDuration,
@@ -184,8 +190,13 @@ export class VoiceAuditor {
     this.activeMetrics.delete(id);
     this.activeMonotonicStarts.delete(id);
     this.collector.addMetric(failed);
-    if (this.config.enableRealtime) this.config.onMetric(failed);
-    return failed;
+    if (this.config.enableRealtime) {
+      try {
+        this.config.onMetric(failed);
+      } catch {
+        // Preserve the original stream failure or cancellation.
+      }
+    }
   }
 
   /**

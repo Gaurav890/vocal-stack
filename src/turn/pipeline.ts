@@ -1,12 +1,13 @@
 import { VoicePipelineError } from '../errors';
 import type { ClockTimer, VoiceClock } from '../telemetry/clock';
-import { systemClock } from '../telemetry/clock';
+import { MAX_TIMER_DELAY_MS, systemClock } from '../telemetry/clock';
 import { TurnTelemetryRecorder } from '../telemetry/recorder';
 import type { StageMarker, TelemetrySinkError, VoiceTurnMetrics } from '../telemetry/types';
 import { graphemeLength, sliceGraphemes } from '../text/graphemes';
 import { IncrementalSpeechNormalizer } from '../text/normalizer';
 import { SpeechSegmenter } from '../text/segmenter';
 import type { SpeechDiagnostic, SpeechSegment, SpeechTextTransform } from '../text/types';
+import { omitTraceText } from '../trace/recorder';
 import type {
   VoiceTraceConfiguration,
   VoiceTraceEvent,
@@ -23,6 +24,7 @@ import type {
   VoiceTurn,
   VoiceTurnEvent,
   VoiceTurnInterruption,
+  VoiceTurnLimits,
   VoiceTurnOutcome,
   VoiceTurnResult,
 } from './types';
@@ -39,14 +41,43 @@ interface ResolvedPipelineOptions {
   readonly sinks: NonNullable<VoicePipelineOptions['telemetry']>['sinks'];
   readonly onSinkError: (failure: TelemetrySinkError) => void;
   readonly maxStoredMetrics: number;
+  readonly maxStageRecords: number;
   readonly traceSinks: readonly VoiceTraceSink[];
   readonly onTraceSinkError: (failure: VoiceTraceSinkError) => void;
   readonly onDiagnostic?: (diagnostic: SpeechDiagnostic) => void;
+  readonly playbackTimeoutMs: number | undefined;
+  readonly limits: VoiceTurnLimits;
 }
 
 interface TextReadResult {
   readonly done?: boolean;
   readonly value?: string | undefined;
+}
+
+const TURN_STOPPED = Symbol('turn-stopped');
+
+function cancellable<T>(work: Promise<T>): {
+  readonly result: Promise<T | typeof TURN_STOPPED>;
+  stop(): void;
+} {
+  let resolveResult: ((value: T | typeof TURN_STOPPED) => void) | undefined;
+  let rejectResult: ((error: unknown) => void) | undefined;
+  const result = new Promise<T | typeof TURN_STOPPED>((resolve, reject) => {
+    resolveResult = resolve;
+    rejectResult = reject;
+  });
+  void work.then(
+    (value) => resolveResult?.(value),
+    (error: unknown) => rejectResult?.(error)
+  );
+  return {
+    result,
+    stop() {
+      resolveResult?.(TURN_STOPPED);
+      resolveResult = undefined;
+      rejectResult = undefined;
+    },
+  };
 }
 
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
@@ -68,13 +99,22 @@ class VoiceTurnHandle implements VoiceTurn {
   private readonly telemetry: TurnTelemetryRecorder;
   private readonly transforms: readonly SpeechTextTransform[];
   private readonly emittedSegments: SpeechSegment[] = [];
+  private readonly segmentPositions = new Map<string, { index: number; length: number }>();
   private readonly diagnostics: SpeechDiagnostic[] = [];
   private readonly acknowledgements = new Map<string, number>();
   private generatedText = '';
+  private transformedCodeUnits = 0;
+  private emittedCharacters = 0;
+  private acknowledgedCharacters = 0;
+  private fullyAcknowledgedSegments = 0;
+  private sourceCompleted = false;
   private terminal = false;
   private sourceCanceller: (() => void) | undefined;
+  private stopPendingWork: (() => void) | undefined;
   private segmentTimer: ClockTimer | undefined;
   private stallTimer: ClockTimer | undefined;
+  private deadlineTimer: ClockTimer | undefined;
+  private playbackTimer: ClockTimer | undefined;
   private cueRequests = 0;
   private lastAcknowledgedSegment = -1;
   private settledResult: VoiceTurnResult | undefined;
@@ -111,20 +151,40 @@ class VoiceTurnHandle implements VoiceTurn {
       id,
       options.clock,
       options.sinks ?? [],
-      options.onSinkError
+      options.onSinkError,
+      options.maxStageRecords
     );
+  }
 
+  get signal(): AbortSignal {
+    return this.abortController.signal;
+  }
+
+  start(): void {
     this.emitTrace({
       type: 'turn.started',
-      startedAt: options.clock.wallNow(),
+      startedAt: this.options.clock.wallNow(),
       configuration: this.traceConfiguration(),
     });
 
     this.scheduleStall();
+    const deadline = this.options.limits.timeoutMs;
+    if (deadline !== undefined) {
+      this.deadlineTimer = this.options.clock.setTimeout(
+        () => this.fail(new VoicePipelineError('Voice turn timed out', 'VOICE_TURN_TIMEOUT')),
+        deadline
+      );
+    }
     queueMicrotask(() => void this.consumeSource());
   }
 
   acknowledgePlayback(acknowledgement: PlaybackAcknowledgement): void {
+    if (
+      this.terminal &&
+      (this.options.playbackTimeoutMs !== undefined || this.settledResult?.outcome !== 'completed')
+    ) {
+      throw this.acknowledgementError('This turn has already ended', acknowledgement);
+    }
     if (!Number.isInteger(acknowledgement.charactersPlayed)) {
       throw this.acknowledgementError('charactersPlayed must be an integer', acknowledgement);
     }
@@ -135,19 +195,16 @@ class VoiceTurnHandle implements VoiceTurn {
       throw this.acknowledgementError('audioMs must be finite and non-negative', acknowledgement);
     }
 
-    const index = this.emittedSegments.findIndex(
-      (segment) => segment.id === acknowledgement.segmentId
-    );
-    const segment = this.emittedSegments[index];
-    if (!segment) {
+    const position = this.segmentPositions.get(acknowledgement.segmentId);
+    if (!position) {
       throw this.acknowledgementError(
         'The segment has not been emitted by this turn',
         acknowledgement
       );
     }
 
-    const segmentLength = graphemeLength(segment.text, this.options.text?.locale);
-    const previous = this.acknowledgements.get(segment.id) ?? 0;
+    const { index, length: segmentLength } = position;
+    const previous = this.acknowledgements.get(acknowledgement.segmentId) ?? 0;
     if (acknowledgement.charactersPlayed < previous) {
       throw this.acknowledgementError(
         'Playback acknowledgements must be monotonic',
@@ -166,48 +223,50 @@ class VoiceTurnHandle implements VoiceTurn {
         acknowledgement
       );
     }
-    for (let preceding = 0; preceding < index; preceding++) {
-      const prior = this.emittedSegments[preceding];
-      if (
-        prior &&
-        (this.acknowledgements.get(prior.id) ?? 0) <
-          graphemeLength(prior.text, this.options.text?.locale)
-      ) {
-        throw this.acknowledgementError(
-          'Playback acknowledgements must follow segment order',
-          acknowledgement
-        );
-      }
+    if (index > this.fullyAcknowledgedSegments) {
+      throw this.acknowledgementError(
+        'Playback acknowledgements must follow segment order',
+        acknowledgement
+      );
     }
 
-    this.acknowledgements.set(segment.id, acknowledgement.charactersPlayed);
-    this.lastAcknowledgedSegment = Math.max(this.lastAcknowledgedSegment, index);
-    if (acknowledgement.audioMs !== undefined) this.telemetry.recordFirstAudio();
+    this.acknowledgements.set(acknowledgement.segmentId, acknowledgement.charactersPlayed);
+    this.lastAcknowledgedSegment = index;
+    this.acknowledgedCharacters += acknowledgement.charactersPlayed - previous;
+    if (
+      index === this.fullyAcknowledgedSegments &&
+      acknowledgement.charactersPlayed === segmentLength
+    ) {
+      this.fullyAcknowledgedSegments++;
+    }
+    if ((acknowledgement.audioMs ?? 0) > 0) this.telemetry.recordFirstAudio();
+    this.telemetry.setAcknowledgedCharacters(this.acknowledgedCharacters);
     this.emitTrace({
       type: 'playback.acknowledged',
-      segmentId: segment.id,
-      segmentSequence: segment.sequence,
+      segmentId: acknowledgement.segmentId,
+      segmentSequence: index,
       charactersPlayed: acknowledgement.charactersPlayed,
       ...(acknowledgement.audioMs === undefined ? {} : { audioMs: acknowledgement.audioMs }),
     });
-    const acknowledgedCharacters = this.acknowledgedCharacterCount();
-    this.telemetry.setAcknowledgedCharacters(acknowledgedCharacters);
     if (this.settledResult) {
       const heardText = this.reconstructHeardText();
       Object.assign(this.settledResult, {
         acknowledgedText: heardText,
         heardText,
-        acknowledgementConfidence: this.acknowledgementConfidence(acknowledgedCharacters),
+        acknowledgementConfidence: this.acknowledgementConfidence(),
       });
+    }
+    if (this.sourceCompleted && this.fullyAcknowledgedSegments === this.emittedSegments.length) {
+      this.settle('completed');
     }
   }
 
   interrupt(interruption: VoiceTurnInterruption): void {
-    if (this.terminal) return;
-    this.emitTrace({ type: 'turn.interrupted', reason: interruption.reason });
-    this.abortController.abort(interruption.reason);
-    this.cancelSource();
     this.settle('interrupted', { interruption });
+  }
+
+  failPlayback(cause: unknown): void {
+    this.fail(new VoicePipelineError('Voice playback failed', 'VOICE_PLAYBACK_FAILED', { cause }));
   }
 
   flushSpeech(): void {
@@ -220,6 +279,7 @@ class VoiceTurnHandle implements VoiceTurn {
   recordStage(marker: StageMarker): void {
     if (this.terminal) return;
     this.telemetry.recordStage(marker);
+    if (this.terminal) return;
     this.emitTrace({
       type: 'stage.recorded',
       marker: {
@@ -233,32 +293,37 @@ class VoiceTurnHandle implements VoiceTurn {
   private async consumeSource(): Promise<void> {
     if (this.terminal) return;
     try {
-      const input = this.source(this.abortController.signal);
+      const input = this.source(this.signal);
       if (typeof (input as ReadableStream<string>).getReader !== 'function') {
         const iterator = (input as AsyncIterable<string>)[Symbol.asyncIterator]();
         this.sourceCanceller = () => {
           try {
-            const returned = iterator.return?.();
-            if (returned instanceof Promise) void returned.catch(() => {});
+            void Promise.resolve(iterator.return?.()).catch(() => {});
           } catch {
             // Cancellation is best-effort; local settlement has already happened.
           }
         };
-        await this.consumeIterator(() => iterator.next());
+        if (this.terminal) this.cancelSource();
+        else await this.consumeIterator(() => iterator.next());
       } else {
         const reader = (input as ReadableStream<string>).getReader();
         this.sourceCanceller = () => {
           try {
-            void reader.cancel(this.abortController.signal.reason).catch(() => {});
+            void reader.cancel(this.signal.reason).catch(() => {});
           } catch {
             // Cancellation is best-effort; local settlement has already happened.
+          } finally {
+            reader.releaseLock();
           }
         };
         try {
-          await this.consumeIterator(() => reader.read());
+          if (this.terminal) this.cancelSource();
+          else await this.consumeIterator(() => reader.read());
+        } catch (error) {
+          this.handleSourceFailure(error);
         } finally {
           try {
-            reader.releaseLock();
+            if (this.sourceCanceller !== undefined) reader.releaseLock();
           } catch {
             // A cancelled reader can already have released its lock.
           }
@@ -266,29 +331,27 @@ class VoiceTurnHandle implements VoiceTurn {
       }
 
       if (this.terminal) return;
+      this.sourceCanceller = undefined;
       await this.finishText();
-      if (!this.terminal) {
-        this.emitTrace({ type: 'source.completed' });
-        this.settle('completed');
-      }
     } catch (error) {
-      if (this.terminal) return;
-      const pipelineError =
-        error instanceof VoicePipelineError
-          ? error
-          : new VoicePipelineError('Voice text source failed', 'VOICE_SOURCE_FAILED', {
-              cause: error,
-            });
-      this.cancelSource();
-      this.emitTrace({ type: 'source.failed', errorCode: pipelineError.code });
-      this.settle('failed', { error: pipelineError });
+      this.handleSourceFailure(error);
     }
+  }
+
+  private handleSourceFailure(error: unknown): void {
+    if (this.terminal) return;
+    const pipelineError = VoicePipelineError.is(error)
+      ? error
+      : new VoicePipelineError('Voice text source failed', 'VOICE_SOURCE_FAILED', {
+          cause: error,
+        });
+    this.fail(pipelineError, { type: 'source.failed', errorCode: pipelineError.code });
   }
 
   private async consumeIterator(read: () => Promise<TextReadResult>): Promise<void> {
     while (!this.terminal) {
-      const next = await read();
-      if (this.terminal || next.done) return;
+      const next = await this.waitForWork(read());
+      if (this.terminal || next === TURN_STOPPED || next.done) return;
       if (typeof next.value !== 'string') {
         throw new VoicePipelineError(
           'Voice text sources must yield strings',
@@ -296,12 +359,16 @@ class VoiceTurnHandle implements VoiceTurn {
         );
       }
 
+      this.checkTextLimit(this.generatedText.length + next.value.length);
       this.generatedText += next.value;
       const characters = graphemeLength(next.value, this.options.text?.locale);
       this.telemetry.recordInputDelta(characters);
       this.emitTrace({ type: 'input.delta', characters, text: next.value });
+      if (this.terminal) return;
       const normalized = this.normalizer.write(next.value);
-      const transformed = await this.applyTransforms(normalized, false);
+      const transformed = this.transforms.length
+        ? await this.applyTransforms(normalized, false)
+        : this.trackTransformedText(normalized);
       if (this.terminal) return;
       this.emitSegments(this.segmenter.push(transformed));
       this.scheduleSegmentFlush();
@@ -309,36 +376,99 @@ class VoiceTurnHandle implements VoiceTurn {
   }
 
   private async finishText(): Promise<void> {
-    const finalText = await this.applyTransforms(this.normalizer.end(), true);
+    const normalized = this.normalizer.end();
+    const finalText = this.transforms.length
+      ? await this.applyTransforms(normalized, true)
+      : this.trackTransformedText(normalized);
     if (this.terminal) return;
     this.emitSegments(this.segmenter.push(finalText));
     this.emitSegments(this.segmenter.finish());
+    if (!this.terminal) this.finishSource();
   }
 
   private async applyTransforms(text: string, final: boolean): Promise<string> {
     let transformed = text;
     try {
-      for (const transform of this.transforms)
-        transformed = await transform(transformed, { final });
-      return transformed;
+      for (const transform of this.transforms) {
+        if (this.terminal) break;
+        const output = transform(transformed, { final, signal: this.signal });
+        const next =
+          typeof output === 'string' ? output : await this.waitForWork(Promise.resolve(output));
+        if (next === TURN_STOPPED || this.terminal) return '';
+        transformed = next;
+        if (typeof transformed !== 'string') throw new TypeError('Transforms must return strings');
+      }
     } catch (error) {
       throw new VoicePipelineError('Speech text transform failed', 'VOICE_TRANSFORM_FAILED', {
         cause: error,
       });
     }
+    return this.trackTransformedText(transformed);
+  }
+
+  private trackTransformedText(text: string): string {
+    this.transformedCodeUnits += text.length;
+    this.checkTextLimit(this.transformedCodeUnits);
+    return text;
+  }
+
+  private async waitForWork<T>(work: Promise<T>): Promise<T | typeof TURN_STOPPED> {
+    const pending = cancellable(work);
+    this.stopPendingWork = pending.stop;
+    if (this.terminal) pending.stop();
+    try {
+      return await pending.result;
+    } finally {
+      this.stopPendingWork = undefined;
+    }
+  }
+
+  private checkTextLimit(codeUnits: number): void {
+    const limit = this.options.limits.maxTextCodeUnits;
+    if (limit !== undefined && codeUnits > limit) {
+      throw new VoicePipelineError('Voice text exceeded the turn limit', 'VOICE_TURN_TEXT_LIMIT');
+    }
+  }
+
+  private finishSource(): void {
+    this.sourceCompleted = true;
+    this.stopSegmentTimer();
+    this.stopStallTimer();
+    this.emitTrace({ type: 'source.completed' });
+    if (this.terminal) return;
+    const timeout = this.options.playbackTimeoutMs;
+    if (timeout !== undefined) {
+      if (!this.hasQueueCapacity()) return;
+      this.eventQueue.push({ type: 'speech.ended' });
+    }
+    if (timeout === undefined || this.fullyAcknowledgedSegments === this.emittedSegments.length) {
+      this.settle('completed');
+      return;
+    }
+    this.playbackTimer = this.options.clock.setTimeout(
+      () =>
+        this.fail(
+          new VoicePipelineError('Playback confirmation timed out', 'VOICE_PLAYBACK_TIMEOUT')
+        ),
+      timeout
+    );
   }
 
   private emitSegments(segments: readonly SpeechSegment[]): void {
     if (this.terminal) return;
     for (const segment of segments) {
       if (this.terminal) return;
+      if (!this.hasQueueCapacity()) return;
+      const characters = graphemeLength(segment.text, this.options.text?.locale);
+      this.segmentPositions.set(segment.id, { index: segment.sequence, length: characters });
+      this.emittedCharacters += characters;
       this.emittedSegments.push(segment);
       this.telemetry.recordSegment();
       this.emitTrace({
         type: 'speech.segment',
         segmentId: segment.id,
         segmentSequence: segment.sequence,
-        characters: graphemeLength(segment.text, this.options.text?.locale),
+        characters,
         boundary: segment.boundary,
         final: segment.final,
         text: segment.text,
@@ -349,22 +479,29 @@ class VoiceTurnHandle implements VoiceTurn {
   }
 
   private scheduleSegmentFlush(): void {
-    if (this.terminal || !this.segmenter.pendingText || this.segmentTimer) return;
+    if (!this.segmenter.pendingText) {
+      this.stopSegmentTimer();
+      return;
+    }
+    if (this.terminal || this.segmentTimer !== undefined) return;
+    const delay = this.options.text?.maxWaitMs ?? 250;
+    if (delay === Number.MAX_SAFE_INTEGER) return;
     this.segmentTimer = this.options.clock.setTimeout(() => {
       this.segmentTimer = undefined;
       if (this.terminal) return;
       this.emitSegments(this.segmenter.flushTimeout());
       if (this.segmenter.pendingText) this.scheduleSegmentFlush();
-    }, this.options.text?.maxWaitMs ?? 250);
+    }, delay);
   }
 
   private scheduleStall(): void {
-    if (this.terminal || this.emittedSegments.length > 0 || this.stallTimer) return;
+    if (this.terminal || this.emittedSegments.length > 0 || this.stallTimer !== undefined) return;
     this.stallTimer = this.options.clock.setTimeout(() => {
       this.stallTimer = undefined;
       if (this.terminal || this.emittedSegments.length > 0) return;
       this.telemetry.recordStall();
       if (this.options.stallCues.enabled && this.cueRequests < this.options.stallCues.maxPerTurn) {
+        if (!this.hasQueueCapacity()) return;
         this.cueRequests++;
         this.telemetry.recordCueRequest();
         this.emitTrace({
@@ -391,12 +528,21 @@ class VoiceTurnHandle implements VoiceTurn {
   private cancelSource(): void {
     const cancel = this.sourceCanceller;
     this.sourceCanceller = undefined;
-    cancel?.();
+    try {
+      cancel?.();
+    } catch {
+      // A non-cooperative provider cannot prevent local settlement.
+    }
   }
 
   private stopTimers(): void {
     this.stopSegmentTimer();
     this.stopStallTimer();
+    for (const timer of [this.deadlineTimer, this.playbackTimer]) {
+      if (timer !== undefined) this.options.clock.clearTimeout(timer);
+    }
+    this.deadlineTimer = undefined;
+    this.playbackTimer = undefined;
   }
 
   private stopSegmentTimer(): void {
@@ -405,30 +551,53 @@ class VoiceTurnHandle implements VoiceTurn {
     this.segmentTimer = undefined;
   }
 
+  private hasQueueCapacity(): boolean {
+    if (this.terminal) return false;
+    const limit = this.options.limits.maxQueuedEvents;
+    if (limit === undefined || this.eventQueue.pendingCount < limit) return true;
+    this.fail(
+      new VoicePipelineError('Voice event queue reached its limit', 'VOICE_TURN_QUEUE_LIMIT')
+    );
+    return false;
+  }
+
+  private fail(error: VoicePipelineError, traceEvent?: VoiceTraceEventPayload): void {
+    this.settle('failed', { error, ...(traceEvent === undefined ? {} : { traceEvent }) });
+  }
+
   private settle(
     outcome: VoiceTurnOutcome,
-    options: { interruption?: VoiceTurnInterruption; error?: VoicePipelineError } = {}
+    options: {
+      interruption?: VoiceTurnInterruption;
+      error?: VoicePipelineError;
+      traceEvent?: VoiceTraceEventPayload;
+    } = {}
   ): void {
     if (this.terminal) return;
     this.terminal = true;
     this.stopTimers();
+    if (outcome !== 'completed') {
+      this.eventQueue.discardPending();
+      this.stopPendingWork?.();
+      this.abortController.abort(options.interruption?.reason ?? options.error);
+      this.cancelSource();
+    }
+    if (options.traceEvent) this.emitTrace(options.traceEvent);
+    if (options.interruption) {
+      this.emitTrace({ type: 'turn.interrupted', reason: options.interruption.reason });
+    }
+    this.telemetry.setGeneratedCharacters(
+      graphemeLength(this.generatedText, this.options.text?.locale)
+    );
     const metrics = this.telemetry.finish(outcome, options.error?.code);
     const heardText = this.reconstructHeardText();
-    const acknowledgedCharacters = this.acknowledgedCharacterCount();
-    const emittedCharacters = this.emittedSegments.reduce(
-      (sum, segment) => sum + graphemeLength(segment.text, this.options.text?.locale),
-      0
-    );
     const result: VoiceTurnResult = {
       id: this.id,
       outcome,
       generatedText: this.generatedText,
       acknowledgedText: heardText,
       heardText,
-      acknowledgementConfidence: this.acknowledgementConfidence(
-        acknowledgedCharacters,
-        emittedCharacters
-      ),
+      acknowledgementConfidence: this.acknowledgementConfidence(),
       emittedSegments: [...this.emittedSegments],
       diagnostics: [...this.diagnostics],
       ...(options.interruption === undefined ? {} : { interruption: options.interruption }),
@@ -452,45 +621,46 @@ class VoiceTurnHandle implements VoiceTurn {
   }
 
   private reconstructHeardText(): string {
-    return this.emittedSegments
-      .map((segment) =>
-        sliceGraphemes(
-          segment.text,
-          0,
-          this.acknowledgements.get(segment.id) ?? 0,
-          this.options.text?.locale
-        )
-      )
-      .join('');
+    const heard: string[] = [];
+    for (const segment of this.emittedSegments) {
+      const count = this.acknowledgements.get(segment.id) ?? 0;
+      if (count === 0) break;
+      heard.push(
+        segment.sequence < this.fullyAcknowledgedSegments
+          ? segment.text
+          : sliceGraphemes(segment.text, 0, count, this.options.text?.locale)
+      );
+    }
+    return heard.join('');
   }
 
-  private acknowledgedCharacterCount(): number {
-    let count = 0;
-    for (const characters of this.acknowledgements.values()) count += characters;
-    return count;
-  }
-
-  private acknowledgementConfidence(
-    acknowledgedCharacters = this.acknowledgedCharacterCount(),
-    emittedCharacters = this.emittedSegments.reduce(
-      (sum, segment) => sum + graphemeLength(segment.text, this.options.text?.locale),
-      0
-    )
-  ): VoiceTurnResult['acknowledgementConfidence'] {
-    if (acknowledgedCharacters === 0) return 'none';
-    return acknowledgedCharacters === emittedCharacters ? 'complete' : 'partial';
+  private acknowledgementConfidence(): VoiceTurnResult['acknowledgementConfidence'] {
+    if (this.acknowledgedCharacters === 0) return 'none';
+    return this.acknowledgedCharacters === this.emittedCharacters ? 'complete' : 'partial';
   }
 
   private reportDiagnostic(diagnostic: SpeechDiagnostic): void {
-    if (this.terminal) return;
+    if (!this.hasQueueCapacity()) return;
     this.diagnostics.push(diagnostic);
     this.emitTrace({ type: 'turn.diagnostic', diagnostic });
     this.eventQueue.push({ type: 'turn.diagnostic', diagnostic });
     if (!this.options.onDiagnostic) return;
     try {
-      this.options.onDiagnostic(diagnostic);
+      const notified: unknown = this.options.onDiagnostic(diagnostic);
+      if (notified !== undefined) {
+        void Promise.resolve(notified).catch((error: unknown) => this.reportDiagnosticError(error));
+      }
     } catch (error) {
-      this.options.onSinkError({ error, source: 'diagnostic-listener' });
+      this.reportDiagnosticError(error);
+    }
+  }
+
+  private reportDiagnosticError(error: unknown): void {
+    try {
+      const reported: unknown = this.options.onSinkError({ error, source: 'diagnostic-listener' });
+      if (reported !== undefined) void Promise.resolve(reported).catch(() => {});
+    } catch {
+      // Error reporting is isolated from the turn.
     }
   }
 
@@ -504,9 +674,10 @@ class VoiceTurnHandle implements VoiceTurn {
   }
 
   private handleConsumerCancellation(): void {
-    if (this.terminal) return;
-    this.emitTrace({ type: 'consumer.cancelled' });
-    this.interrupt({ reason: 'consumer-cancelled' });
+    this.settle('interrupted', {
+      interruption: { reason: 'consumer-cancelled' },
+      traceEvent: { type: 'consumer.cancelled' },
+    });
   }
 
   private traceConfiguration(): VoiceTraceConfiguration {
@@ -526,6 +697,12 @@ class VoiceTurnHandle implements VoiceTurn {
         delayMs: this.options.stallCues.delayMs,
         maxPerTurn: this.options.stallCues.maxPerTurn,
       },
+      ...(this.options.playbackTimeoutMs === undefined
+        ? {}
+        : { playback: { timeoutMs: this.options.playbackTimeoutMs } }),
+      ...(this.options.limits.timeoutMs === undefined
+        ? {}
+        : { turnTimeoutMs: this.options.limits.timeoutMs }),
     };
   }
 
@@ -537,23 +714,25 @@ class VoiceTurnHandle implements VoiceTurn {
       atMs: Math.max(0, this.options.clock.monotonicNow() - this.traceStartedAt),
       sequence: this.traceSequence++,
     } as VoiceTraceEvent;
+    const metadata = omitTraceText(event);
     for (const sink of this.options.traceSinks) {
       try {
-        const recorded = sink.record(event);
-        if (recorded instanceof Promise) {
-          void recorded.catch((error: unknown) =>
-            this.reportTraceSinkError({ error, sink, event })
+        const recorded = sink.record(sink.captureContent === true ? event : metadata);
+        if (recorded !== undefined) {
+          void Promise.resolve(recorded).catch((error: unknown) =>
+            this.reportTraceSinkError({ error, sink, event: metadata })
           );
         }
       } catch (error) {
-        this.reportTraceSinkError({ error, sink, event });
+        this.reportTraceSinkError({ error, sink, event: metadata });
       }
     }
   }
 
   private reportTraceSinkError(failure: VoiceTraceSinkError): void {
     try {
-      this.options.onTraceSinkError(failure);
+      const reported: unknown = this.options.onTraceSinkError(failure);
+      if (reported !== undefined) void Promise.resolve(reported).catch(() => {});
     } catch {
       // Error reporting is deliberately isolated from the active turn.
     }
@@ -579,26 +758,46 @@ class DefaultVoicePipeline implements VoicePipeline {
       sinks: options.telemetry?.sinks ?? [],
       onSinkError,
       maxStoredMetrics: options.telemetry?.maxStoredMetrics ?? 100,
+      maxStageRecords: options.telemetry?.maxStageRecords ?? 256,
       traceSinks: options.trace?.sinks ?? [],
       onTraceSinkError: options.trace?.onSinkError ?? (() => {}),
+      playbackTimeoutMs: options.playback?.timeoutMs,
+      limits: { ...options.limits },
       ...(options.onDiagnostic === undefined ? {} : { onDiagnostic: options.onDiagnostic }),
     };
     if (
       !Number.isFinite(this.options.stallCues.delayMs) ||
       this.options.stallCues.delayMs < 0 ||
+      this.options.stallCues.delayMs > MAX_TIMER_DELAY_MS ||
       !Number.isInteger(this.options.stallCues.maxPerTurn) ||
       this.options.stallCues.maxPerTurn < 1
     ) {
       throw new VoicePipelineError(
-        'stall cue delayMs must be non-negative and maxPerTurn must be at least 1',
+        'stall cue delayMs must be between 0 and 2147483647 and maxPerTurn must be at least 1',
         'VOICE_TURN_INVALID_CONFIG'
       );
     }
-    if (!Number.isInteger(this.options.maxStoredMetrics) || this.options.maxStoredMetrics < 1) {
-      throw new VoicePipelineError(
-        'maxStoredMetrics must be a positive integer',
-        'VOICE_TELEMETRY_INVALID_CONFIG'
-      );
+    for (const key of ['maxStoredMetrics', 'maxStageRecords'] as const) {
+      if (!Number.isSafeInteger(this.options[key]) || this.options[key] < 1) {
+        throw new VoicePipelineError(
+          `${key} must be a positive integer`,
+          'VOICE_TELEMETRY_INVALID_CONFIG'
+        );
+      }
+    }
+    const bounds = [
+      ['playback.timeoutMs', this.options.playbackTimeoutMs, MAX_TIMER_DELAY_MS],
+      ['limits.timeoutMs', this.options.limits.timeoutMs, MAX_TIMER_DELAY_MS],
+      ['limits.maxTextCodeUnits', this.options.limits.maxTextCodeUnits, Number.MAX_SAFE_INTEGER],
+      ['limits.maxQueuedEvents', this.options.limits.maxQueuedEvents, Number.MAX_SAFE_INTEGER],
+    ] as const;
+    for (const [name, value, max] of bounds) {
+      if (value !== undefined && (!Number.isSafeInteger(value) || value < 1 || value > max)) {
+        throw new VoicePipelineError(
+          `${name} must be an integer from 1 to ${max}`,
+          'VOICE_TURN_INVALID_CONFIG'
+        );
+      }
     }
   }
 
@@ -627,6 +826,7 @@ class DefaultVoicePipeline implements VoicePipeline {
       if (this.metrics.length > this.options.maxStoredMetrics) this.metrics.shift();
     });
     this.activeTurns.set(id, turn);
+    turn.start();
     return turn;
   }
 

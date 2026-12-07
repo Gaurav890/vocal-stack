@@ -14,6 +14,7 @@ interface StoredTrace {
   readonly startedAt: number;
   readonly configuration: VoiceTraceConfiguration;
   readonly events: VoiceTraceEvent[];
+  contentCodeUnits: number;
   truncated: boolean;
 }
 
@@ -31,6 +32,7 @@ export class VoiceTraceRecorder implements VoiceTraceSink {
   private readonly redact?: VoiceTraceRecorderOptions['redact'];
   private readonly maxEventsPerTurn: number;
   private readonly maxStoredTraces: number;
+  private readonly maxContentCodeUnitsPerTurn: number;
   private readonly traces = new Map<string, StoredTrace>();
   private readonly completedOrder: string[] = [];
 
@@ -39,12 +41,14 @@ export class VoiceTraceRecorder implements VoiceTraceSink {
     this.redact = options.redact;
     this.maxEventsPerTurn = options.maxEventsPerTurn ?? 10_000;
     this.maxStoredTraces = options.maxStoredTraces ?? 100;
+    this.maxContentCodeUnitsPerTurn = options.maxContentCodeUnitsPerTurn ?? 128_000;
 
     if (this.content !== 'none' && this.content !== 'redacted' && this.content !== 'full') {
       throw new VoicePipelineError('Trace content mode is invalid', 'VOICE_TRACE_INVALID_CONFIG');
     }
     positiveInteger(this.maxEventsPerTurn, 'maxEventsPerTurn', 2);
     positiveInteger(this.maxStoredTraces, 'maxStoredTraces');
+    positiveInteger(this.maxContentCodeUnitsPerTurn, 'maxContentCodeUnitsPerTurn');
     if (this.content === 'redacted' && !this.redact) {
       throw new VoicePipelineError(
         'A redact function is required when trace content is redacted',
@@ -53,14 +57,19 @@ export class VoiceTraceRecorder implements VoiceTraceSink {
     }
   }
 
+  get captureContent(): boolean {
+    return this.content !== 'none';
+  }
+
   record(event: VoiceTraceEvent): void {
     if (event.type === 'turn.started') {
       this.removeCompletedId(event.turnId);
       this.traces.set(event.turnId, {
         turnId: event.turnId,
         startedAt: event.startedAt,
-        configuration: event.configuration,
-        events: [this.sanitize(event)],
+        configuration: copyConfiguration(event.configuration),
+        events: [copyEvent(event)],
+        contentCodeUnits: 0,
         truncated: false,
       });
       return;
@@ -75,8 +84,8 @@ export class VoiceTraceRecorder implements VoiceTraceSink {
       );
     }
 
-    const sanitized = this.sanitize(event);
     if (event.type === 'turn.ended') {
+      const sanitized = copyEvent(event);
       if (stored.events.length >= this.maxEventsPerTurn) {
         stored.events[this.maxEventsPerTurn - 1] = sanitized;
         stored.truncated = true;
@@ -93,7 +102,22 @@ export class VoiceTraceRecorder implements VoiceTraceSink {
       stored.truncated = true;
       return;
     }
-    stored.events.push(sanitized);
+    let sanitized: VoiceTraceEvent;
+    try {
+      sanitized = this.sanitize(event);
+    } catch (error) {
+      stored.truncated = true;
+      throw error;
+    }
+    if ('text' in sanitized && sanitized.text !== undefined) {
+      if (stored.contentCodeUnits + sanitized.text.length > this.maxContentCodeUnitsPerTurn) {
+        stored.truncated = true;
+        sanitized = omitTraceText(sanitized);
+      } else {
+        stored.contentCodeUnits += sanitized.text.length;
+      }
+    }
+    stored.events.push(copyEvent(sanitized));
   }
 
   getTrace(turnId: string): VoiceTrace | undefined {
@@ -150,8 +174,8 @@ export class VoiceTraceRecorder implements VoiceTraceSink {
       startedAt: stored.startedAt,
       durationMs,
       content: this.content,
-      configuration: stored.configuration,
-      events: stored.events.map((event) => ({ ...event })),
+      configuration: copyConfiguration(stored.configuration),
+      events: stored.events.map(copyEvent),
       ...(ended?.type !== 'turn.ended' ? {} : { outcome: ended.outcome }),
       ...(ended?.type !== 'turn.ended' || ended.errorCode === undefined
         ? {}
@@ -170,6 +194,34 @@ export class VoiceTraceRecorder implements VoiceTraceSink {
       const turnId = this.completedOrder.shift();
       if (turnId !== undefined) this.traces.delete(turnId);
     }
+  }
+}
+
+export function omitTraceText(event: VoiceTraceEvent): VoiceTraceEvent {
+  if (!('text' in event)) return event;
+  const { text: _text, ...metadata } = event;
+  return metadata;
+}
+
+function copyConfiguration(config: VoiceTraceConfiguration): VoiceTraceConfiguration {
+  return {
+    ...config,
+    text: { ...config.text },
+    stallCues: { ...config.stallCues },
+    ...(config.playback === undefined ? {} : { playback: { ...config.playback } }),
+  };
+}
+
+function copyEvent(event: VoiceTraceEvent): VoiceTraceEvent {
+  switch (event.type) {
+    case 'turn.started':
+      return { ...event, configuration: copyConfiguration(event.configuration) };
+    case 'stage.recorded':
+      return { ...event, marker: { ...event.marker } };
+    case 'turn.diagnostic':
+      return { ...event, diagnostic: { ...event.diagnostic } };
+    default:
+      return { ...event };
   }
 }
 

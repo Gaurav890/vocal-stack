@@ -35,7 +35,9 @@ Counts the Unicode graphemes used by playback acknowledgement validation.
 ### `createVoicePipeline(options?)`
 
 Creates a concurrency-safe pipeline. Options include `text`, `stallCues`, `telemetry`, `trace`,
-`clock`, and `onDiagnostic`.
+`clock`, and `onDiagnostic`. Use `playback: { timeoutMs }` to settle a successful turn only after
+its emitted speech is acknowledged. Optional `limits` set an overall turn deadline, per-turn text
+budget, and maximum queued events. See [production integration](PRODUCTION.md).
 
 ### `pipeline.startTurn({ id, source })`
 
@@ -44,15 +46,21 @@ Creates a concurrency-safe pipeline. Options include `text`, `stallCues`, `telem
 
 The returned `VoiceTurn` exposes:
 
-- `events`: `speech.segment`, `stall.cue.requested`, `turn.diagnostic`, and `turn.ended`;
+- `events`: `speech.segment`, `stall.cue.requested`, `turn.diagnostic`, and `turn.ended`. With
+  playback-aware completion, `speech.ended` marks the end of input to synthesis;
+- `signal`, aborted on interruption or failure;
 - `acknowledgePlayback({ segmentId, charactersPlayed, audioMs? })`;
 - `interrupt({ reason })`;
+- `failPlayback(cause)` to fail an active turn and retain the adapter error;
 - `flushSpeech()` to emit pending text at the best current boundary;
 - `recordStage(marker)`; and
 - `result`.
 
 Playback acknowledgements are grapheme-counted, monotonic, range-checked, and ordered by segment.
 Invalid acknowledgements throw `VOICE_PLAYBACK_ACK_INVALID`.
+Use `VoicePipelineError.is(error)` when classifying errors from bundled entry points.
+Interruption and failure discard undelivered events. A consumer can still hold an in-flight
+segment, so check `signal` before forwarding it and stop audio through the transport.
 
 `VoiceTurnResult` includes the outcome, raw generated text, acknowledged/heard text,
 acknowledgement confidence, emitted segments, diagnostics, optional interruption or error, and
@@ -85,16 +93,19 @@ the stable event schema.
 Creates a bounded in-memory `VoiceTraceSink`. Pass it to
 `createVoicePipeline({ trace: { sinks: [recorder] } })`.
 
-Content modes are:
+Generic trace sinks receive speech-free event metadata. Set `captureContent: true` explicitly if a
+custom sink needs raw speech. The in-memory recorder opts in when configured for `redacted` or
+`full` content. Recorder modes are:
 
 - `none` (default): records structure, timing, character counts, stage markers, acknowledgements,
   diagnostics, and outcomes without speech text;
 - `redacted`: requires a synchronous `redact(text, context)` function and stores its output; and
 - `full`: stores model deltas, emitted segment text, and cue text unchanged.
 
-The recorder exposes `getTrace(turnId)`, `getTraces()`, and `clear()`. `maxEventsPerTurn` and
-`maxStoredTraces` bound memory. A trace that reaches its event limit is marked `truncated` while
-retaining its terminal `turn.ended` event.
+The recorder exposes `getTrace(turnId)`, `getTraces()`, and `clear()`. `maxEventsPerTurn` limits
+events, `maxStoredTraces` limits completed traces, and `maxContentCodeUnitsPerTurn` limits stored
+speech (128,000 by default). A truncated trace retains its terminal outcome. Cap active turn
+concurrency in the application.
 
 ### Trace exports
 
@@ -116,8 +127,9 @@ Implements the pipeline clock and exposes `advanceTo`, `advanceBy`, `runAll`, an
 
 ### `runVoiceScenario({ pipeline, timeline, turnId? })`
 
-Requires a pipeline configured with a `VirtualClock`. Returns the turn result, collected events,
-settlement duration, and remaining timer count.
+Requires a pipeline configured with a `VirtualClock`. Returns the turn result, delivered events,
+settlement duration, and remaining timer count. Scenarios can include `playback.error` to exercise
+`failPlayback`. Use synchronous or virtual-clock-driven transforms.
 
 ### `expectVoiceScenario(result)`
 

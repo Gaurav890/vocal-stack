@@ -5,6 +5,14 @@ export class AsyncEventQueue<T> implements AsyncIterable<T> {
 
   constructor(private readonly onConsumerCancel: () => void) {}
 
+  get pendingCount(): number {
+    return this.values.length;
+  }
+
+  discardPending(): void {
+    this.values.length = 0;
+  }
+
   push(value: T): void {
     if (this.closed) return;
     const waiter = this.waiters.shift();
@@ -27,6 +35,8 @@ export class AsyncEventQueue<T> implements AsyncIterable<T> {
         return new Promise<IteratorResult<T>>((resolve) => this.waiters.push(resolve));
       },
       return: () => {
+        this.discardPending();
+        this.close();
         this.onConsumerCancel();
         return Promise.resolve({ value: undefined, done: true });
       },
