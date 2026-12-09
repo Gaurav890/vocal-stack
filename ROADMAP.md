@@ -8,6 +8,8 @@ See the [2.2.0 release](https://github.com/Gaurav890/vocal-stack/releases/tag/v2
 ## Now
 
 - Keep the zero-key README quickstart executable against the packed package in CI.
+- Maintain the [key-free demos](https://gaurav890.github.io/vocal-stack/) for audible playback
+  and trace replay.
 - Use the [browser playback starter](examples/browser-playback) to dogfood the published package
   with a real TTS provider. The fixture suite exercises real browser playback, barge-in, late
   audio, and an acknowledgement timeout. Capture the same outcomes with live synthesis.
@@ -18,7 +20,6 @@ See the [2.2.0 release](https://github.com/Gaurav890/vocal-stack/releases/tag/v2
 
 ## Next
 
-- Add a hosted, key-free inspector so developers can try the scenarios without cloning the repo.
 - Automate the fresh-install smoke test for each public npm release. Explore trusted publishing
   with provenance and a maintainer approval step.
 - Convert integration failures into small, synthetic scenarios or chunk-boundary fixtures.

@@ -17,6 +17,12 @@ export default defineConfig({
       url: 'http://127.0.0.1:4174',
       reuseExistingServer: false,
     },
+    {
+      command:
+        'node scripts/build-demo.mjs && vite preview --outDir .artifacts/demo --host 127.0.0.1 --port 4175 --strictPort --base /vocal-stack/',
+      url: 'http://127.0.0.1:4175/vocal-stack/',
+      reuseExistingServer: false,
+    },
   ],
   use: { headless: true },
   projects: [

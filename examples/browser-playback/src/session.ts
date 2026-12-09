@@ -1,10 +1,12 @@
-import { randomUUID } from 'node:crypto';
 import { countSpeechCharacters, type SpeechSegment } from 'vocal-stack/text';
 import { createVoicePipeline, type VoiceTurn } from 'vocal-stack/turn';
-import { WebSocket } from 'ws';
-import { parseBrowserMessage, type ServerMessage } from './protocol.js';
+import type { AudioMessage, BrowserMessage, ServerMessage, SynthesisMode } from './protocol.js';
 import { streamReply } from './reply.js';
-import type { Synthesizer } from './synthesis.js';
+
+interface SessionAudio {
+  mode: SynthesisMode;
+  synthesize(text: string, signal: AbortSignal): Promise<AudioMessage['data']>;
+}
 
 interface ActiveTurn {
   turn: VoiceTurn;
@@ -12,7 +14,10 @@ interface ActiveTurn {
   heardText: string;
 }
 
-export function serveSession(socket: WebSocket, synthesizer: Synthesizer) {
+export function createPlaybackSession(
+  synthesizer: SessionAudio,
+  emit: (message: ServerMessage) => void
+) {
   const pipeline = createVoicePipeline({
     text: { minChars: 12, maxWaitMs: Number.MAX_SAFE_INTEGER },
     playback: { timeoutMs: synthesizer.mode === 'fixture' ? 9_000 : 25_000 },
@@ -20,14 +25,10 @@ export function serveSession(socket: WebSocket, synthesizer: Synthesizer) {
   });
   let active: ActiveTurn | undefined;
   let previousHeardText = '';
+  let closed = false;
 
   function send(message: ServerMessage) {
-    if (socket.readyState !== WebSocket.OPEN) return;
-    if (socket.bufferedAmount > 1024 * 1024) {
-      socket.terminate();
-      return;
-    }
-    socket.send(JSON.stringify(message));
+    if (!closed) emit(message);
   }
 
   async function sendAudio({ turn, sent }: ActiveTurn) {
@@ -43,7 +44,7 @@ export function serveSession(socket: WebSocket, synthesizer: Synthesizer) {
           turnId: turn.id,
           segmentId: segment.id,
           sequence: segment.sequence,
-          data: clip.toString('base64'),
+          data: clip,
         });
       } catch (error) {
         turn.failPlayback(error);
@@ -54,7 +55,7 @@ export function serveSession(socket: WebSocket, synthesizer: Synthesizer) {
 
   function startTurn() {
     if (active) return;
-    const turnId = randomUUID();
+    const turnId = crypto.randomUUID();
     const history = previousHeardText;
     const turn = pipeline.startTurn({
       id: turnId,
@@ -82,9 +83,8 @@ export function serveSession(socket: WebSocket, synthesizer: Synthesizer) {
     });
   }
 
-  socket.on('message', (data, binary) => {
-    const message = binary ? undefined : parseBrowserMessage(data.toString());
-    if (!message) return;
+  function receive(message: BrowserMessage) {
+    if (closed) return;
     if (message.type === 'start') {
       startTurn();
       return;
@@ -104,8 +104,13 @@ export function serveSession(socket: WebSocket, synthesizer: Synthesizer) {
       active.heardText += segment.text;
       send({ type: 'playback.confirmed', turnId: message.turnId, heardText: active.heardText });
     }
-  });
-  socket.on('error', () => socket.terminate());
-  socket.on('close', () => active?.turn.interrupt({ reason: 'browser-disconnected' }));
+  }
+
+  function close() {
+    closed = true;
+    active?.turn.interrupt({ reason: 'browser-disconnected' });
+  }
+
   send({ type: 'ready', mode: synthesizer.mode });
+  return { receive, close };
 }

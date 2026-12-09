@@ -5,8 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#10141b">
     <title>Browser playback · Vocal Stack</title>
-    <link rel="stylesheet" href="/style.css">
-    <script type="module" src="/client.js"></script>
+    <link rel="stylesheet" href="./style.css">
+    <script type="module" src="./client.js"></script>
   </head>
   <body>
     <main>
@@ -14,6 +14,7 @@
         <p class="project">Vocal Stack</p>
         <h1>Browser playback</h1>
         <p class="intro">Play a two-sentence trail update. Interrupt the second sentence, then play the next reply to see which text stayed in history.</p>
+        <!-- demo-navigation -->
       </header>
 
       <section class="turn" aria-label="Voice turn">
@@ -24,7 +25,7 @@
         <div class="controls">
           <button id="play" type="button" disabled>Play reply</button>
           <button id="interrupt" type="button" disabled>Interrupt</button>
-          <p id="status" role="status">Connecting to the local server…</p>
+          <p id="status" role="status">Loading playback…</p>
         </div>
         <div class="transcripts">
           <section>

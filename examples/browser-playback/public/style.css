@@ -44,6 +44,19 @@ h1 {
   line-height: 1.55;
 }
 
+.demo-links {
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 16px;
+}
+
+.demo-links a {
+  color: var(--accent);
+  text-underline-offset: 3px;
+}
+
 .turn {
   border: 1px solid var(--border);
   border-radius: 18px;
