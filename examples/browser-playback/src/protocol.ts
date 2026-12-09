@@ -11,7 +11,7 @@ export interface AudioMessage {
   turnId: string;
   segmentId: string;
   sequence: number;
-  data: string;
+  data: string | ArrayBuffer;
 }
 
 export type ServerMessage =

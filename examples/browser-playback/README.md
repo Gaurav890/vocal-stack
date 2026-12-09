@@ -3,6 +3,9 @@
 Play an audible reply in the browser, interrupt it, and see which text the next turn receives.
 This standalone TypeScript example uses the published `vocal-stack@2.2.0`. Use Node.js 24 or newer.
 
+[Try the key-free browser demo](https://gaurav890.github.io/vocal-stack/) or run the local starter
+below to see the WebSocket transport and use ElevenLabs synthesis.
+
 ```sh
 cd examples/browser-playback
 npm ci
@@ -36,7 +39,7 @@ per-user usage limits. The bundled audio clips contain the synthetic sentences i
 3. [Synthesis](src/synthesis.ts) produces one complete audio clip per segment. This makes playback
    confirmation straightforward and adds a clip buffer before playback. For chunk-by-chunk
    synthesis and alignment, see the [streaming TTS recipe](../../recipes/ai-sdk-elevenlabs).
-4. [Browser player](src/client.ts) queues each clip and acknowledges its natural end. **Interrupt**
+4. [Browser player](src/player.ts) queues each clip and acknowledges its natural end. **Interrupt**
    disconnects and stops active audio, clears the queue, and tells the server to interrupt the
    turn. Both the decoder and the socket handler check that audio still belongs to the active turn.
 

@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { WebSocketServer } from 'ws';
-import { serveSession } from './session.js';
+import { WebSocket, WebSocketServer } from 'ws';
+import { parseBrowserMessage } from './protocol.js';
+import { createPlaybackSession } from './session.js';
 import { createSynthesizer } from './synthesis.js';
 
 const port = Number(process.env.PORT ?? 4174);
@@ -16,6 +17,7 @@ const assets = new Map([
   ['/', { type: 'text/html; charset=utf-8', body: await readAsset('../public/index.html') }],
   ['/style.css', { type: 'text/css; charset=utf-8', body: await readAsset('../public/style.css') }],
   ['/client.js', { type: 'text/javascript; charset=utf-8', body: await readAsset('./client.js') }],
+  ['/player.js', { type: 'text/javascript; charset=utf-8', body: await readAsset('./player.js') }],
 ]);
 
 function readAsset(path: string) {
@@ -48,7 +50,30 @@ server.on('upgrade', (req, socket, head) => {
     socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
     return;
   }
-  sockets.handleUpgrade(req, socket, head, (client) => serveSession(client, synthesizer));
+  sockets.handleUpgrade(req, socket, head, (client) => {
+    const session = createPlaybackSession(
+      {
+        mode: synthesizer.mode,
+        async synthesize(text, signal) {
+          return (await synthesizer.synthesize(text, signal)).toString('base64');
+        },
+      },
+      (message) => {
+        if (client.readyState !== WebSocket.OPEN) return;
+        if (client.bufferedAmount > 1024 * 1024) {
+          client.terminate();
+          return;
+        }
+        client.send(JSON.stringify(message));
+      }
+    );
+    client.on('message', (data, binary) => {
+      const message = binary ? undefined : parseBrowserMessage(data.toString());
+      if (message) session.receive(message);
+    });
+    client.on('error', () => client.terminate());
+    client.on('close', session.close);
+  });
 });
 
 server.listen(port, '127.0.0.1', () => {

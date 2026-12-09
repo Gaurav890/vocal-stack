@@ -108,6 +108,7 @@
   "scripts": {
     "dev": "tsup --watch",
     "demo": "npm run build && vite --config tests/browser/vite.config.ts --host 127.0.0.1",
+    "demo:build": "npm run build && node scripts/build-demo.mjs",
     "build": "tsup",
     "test": "vitest run",
     "test:watch": "vitest",

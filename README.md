@@ -10,7 +10,7 @@ Node.js 22+ and modern browsers, and has zero runtime dependencies.
 [![CI](https://github.com/Gaurav890/vocal-stack/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Gaurav890/vocal-stack/actions/workflows/ci.yml)
 [![MIT license](https://img.shields.io/npm/l/vocal-stack)](https://github.com/Gaurav890/vocal-stack/blob/main/LICENSE)
 
-[Quick start](#quick-start) · [Try the demo](#try-the-demo) · [Production guide](https://github.com/Gaurav890/vocal-stack/blob/main/docs/PRODUCTION.md) · [Star on GitHub](https://github.com/Gaurav890/vocal-stack)
+[Quick start](#quick-start) · [Try in browser](https://gaurav890.github.io/vocal-stack/) · [Production guide](https://github.com/Gaurav890/vocal-stack/blob/main/docs/PRODUCTION.md) · [Star on GitHub](https://github.com/Gaurav890/vocal-stack)
 
 ## Quick start
 
@@ -64,13 +64,15 @@ preserves the confirmed playback prefix. [Production integration guide](https://
 
 ## Try the demo
 
-**Hear a reply and interrupt it.** The TypeScript browser starter plays fixture audio with no
-credentials. It also supports ElevenLabs synthesis with a server-side key. Interrupt the second
-sentence, then start a new turn to see the playback-confirmed history.
-[Run the browser playback starter](https://github.com/Gaurav890/vocal-stack/tree/main/examples/browser-playback)
+**Hear a reply and interrupt it.** Play a sample reply, interrupt the second sentence, and start
+a new turn to see the playback-confirmed history. The hosted demo requires no setup or API key.
+The local TypeScript starter also supports ElevenLabs with a server-side key.
+[Try in browser](https://gaurav890.github.io/vocal-stack/) ·
+[Run the starter locally](https://github.com/Gaurav890/vocal-stack/tree/main/examples/browser-playback)
 
 **Inspect a turn.** The inspector uses synthetic input and simulated playback. Use it to explore
 streaming, interruption, playback timeout, and trace replay.
+[Open the turn inspector](https://gaurav890.github.io/vocal-stack/inspect/)
 
 **Barge-in.** The model generated 116 characters before interruption. Playback confirmed 58, and
 the turn retains that confirmed prefix.
