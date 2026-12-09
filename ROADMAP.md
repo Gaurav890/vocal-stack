@@ -1,33 +1,29 @@
 # Public roadmap
 
-`vocal-stack` 2.0.1 is the current stable release. Near-term work is focused on proving the API in
-real applications, tightening documentation, and collecting integration evidence before expanding
-the core.
+`vocal-stack` 2.2.0 is the current stable release. It includes opt-in playback-aware completion,
+turn deadlines, bounded event queues, metadata-only trace recording, and deterministic replay.
+The priority now is helping developers reach a working integration with their own audio player.
+See the [2.2.0 release](https://github.com/Gaurav890/vocal-stack/releases/tag/v2.2.0).
 
-## In development: trace-to-scenario replay
+## Now
 
-- Record versioned, provider-neutral turn timelines with speech content disabled by default.
-- Export and import portable JSON and JSONL traces.
-- Convert opted-in redacted or full-content traces into deterministic virtual-clock scenarios.
-- Demonstrate record, download, upload, and replay in the browser without provider calls.
-- Keep trace storage bounded and isolate trace sink failures from active turns.
+- Keep the zero-key README quickstart executable against the packed package in CI.
+- Dogfood a published npm release in a downstream TypeScript project with one real TTS provider
+  and audio player. Exercise a completed turn, barge-in during playback, and an acknowledgement
+  timeout. Check that the player drops late audio and preserves the confirmed playback prefix.
+- Run the package in three external TypeScript voice projects and collect integration feedback.
+  Use the first correctly cancelled reply with a confirmed playback prefix as a candidate
+  integration milestone. Track the count of successful setups out of the pilots attempted,
+  time to first confirmed playback, and where developers needed help.
 
-## Now: release validation
+## Next
 
-- Add a repeatable post-release smoke check for the public registry artifact.
-- Dogfood the published package in the AI SDK, OpenAI Realtime, LiveKit, and Deepgram recipes.
-- Run the package in three external TypeScript voice projects and collect structured feedback.
-- Confirm browser behavior in downstream bundlers, not only the repository smoke fixture.
-- Document integration problems as reproducible scenarios or chunk-boundary fixtures.
-- Dogfood trace-to-scenario conversion on failures from external integrations.
-
-## Next: contributor and release experience
-
-- Configure npm trusted publishing with provenance and an explicit GitHub release approval step.
-- Make every README and provider recipe executable in CI.
-- Add focused integration examples based on real adopter feedback.
-- Publish patch releases for confirmed correctness, typing, packaging, or documentation issues.
-- Define the v2 support policy after the first external integrations complete.
+- Turn the verified provider integration into a small starter with explicit assumptions, a
+  simulated player for CI, and a staging checklist for real audio.
+- Add a hosted, key-free inspector so developers can try the scenarios without cloning the repo.
+- Automate the fresh-install smoke test for each public npm release. Explore trusted publishing
+  with provenance and a maintainer approval step.
+- Convert integration failures into small, synthetic scenarios or chunk-boundary fixtures.
 
 ## Later: feedback-driven capabilities
 
@@ -38,7 +34,7 @@ Potential work must be justified by multiple real integrations:
 - Additional generic telemetry exporters that preserve the content-free default.
 - Segmentation policies for languages and providers not covered by current fixtures.
 
-Provider SDKs should remain in recipes rather than the core runtime.
+Keep provider SDKs in recipes and starters to preserve the dependency-free core.
 
 ## Ninety-day proof targets
 
@@ -47,7 +43,7 @@ Provider SDKs should remain in recipes rather than the core runtime.
 - Three substantive external issues or discussions.
 - One merged external code, documentation, scenario, or recipe contribution.
 
-## Not planned
+## Scope
 
-VAD, STT/TTS clients, WebRTC, telephony, audio DSP, semantic end-of-turn detection, model
-orchestration, and hosted dashboards remain outside the package.
+Applications supply their own VAD, STT, TTS, audio transport, telephony, and model orchestration.
+Vocal Stack owns text preparation, turn lifecycle, playback accounting, and replay.

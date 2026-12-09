@@ -23,6 +23,12 @@ body:
       label: What was useful?
     validations:
       required: true
+  - type: input
+    id: time-to-first-turn
+    attributes:
+      label: Time to first working turn (optional)
+      description: Estimate the time from installation to a turn where your player confirmed playback.
+      placeholder: 20 minutes
   - type: textarea
     id: friction
     attributes:

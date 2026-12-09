@@ -1,8 +1,7 @@
 # Operating Vocal Stack in production
 
-The current checkout includes optional playback-aware completion and turn limits. Install a release
-that includes this guide's API before using these options, or validate the tarball built from this
-checkout. Confirm your installed version with `npm ls vocal-stack`.
+The playback-aware completion, turn limits, and trace APIs in this guide are available in
+`vocal-stack` 2.2.0 and later. Confirm your installed version with `npm ls vocal-stack`.
 
 ## Connect the audio transport
 

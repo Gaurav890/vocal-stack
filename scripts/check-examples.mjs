@@ -1,11 +1,20 @@
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 function run(command, arguments_, cwd) {
   const result = spawnSync(command, arguments_, { cwd, encoding: 'utf8', stdio: 'pipe' });
   if (result.status !== 0) throw new Error(result.stderr || result.stdout);
+  return result.stdout;
 }
 
 const root = process.cwd();
@@ -107,6 +116,17 @@ try {
     ],
     quickstartDirectory
   );
+  const readme = readFileSync(join(root, 'README.md'), 'utf8');
+  const quickstart = readme.match(
+    /<!-- ci:run quickstart -->\r?\n```js\r?\n([\s\S]+?)\r?\n```\r?\n\r?\n```text\r?\n([\s\S]+?)\r?\n```/u
+  );
+  if (!quickstart) throw new Error('README quickstart code or expected output is missing');
+  const [, source, expected] = quickstart;
+  writeFileSync(join(quickstartDirectory, 'voice-demo.mjs'), source);
+  const actual = run(process.execPath, ['voice-demo.mjs'], quickstartDirectory).trim();
+  if (actual !== expected.replaceAll('\r\n', '\n').trim()) {
+    throw new Error(`README quickstart output differs from the documented result:\n${actual}`);
+  }
   run(
     typescript,
     [
