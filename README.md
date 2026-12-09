@@ -1,351 +1,148 @@
-<div align="center">
+# Vocal Stack
 
-# vocal-stack
+**Turn streamed model text into speech segments, stop a turn on barge-in, and track what playback confirmed.**
 
-**Reliability between streaming model text and the microphone.**
+Vocal Stack is a provider-neutral TypeScript library for voice agents. Use it with your existing
+model, text-to-speech (TTS) provider, and audio transport. It ships ESM and CommonJS, supports
+Node.js 22+ and modern browsers, and has zero runtime dependencies.
 
-Speech-safe text · immediate barge-in · heard-text accounting · normalized telemetry · incident replay
-
-[![npm version](https://img.shields.io/npm/v/vocal-stack.svg)](https://www.npmjs.com/package/vocal-stack)
-[![npm downloads](https://img.shields.io/npm/dm/vocal-stack.svg)](https://www.npmjs.com/package/vocal-stack)
+[![npm version](https://img.shields.io/npm/v/vocal-stack)](https://www.npmjs.com/package/vocal-stack)
 [![CI](https://github.com/Gaurav890/vocal-stack/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Gaurav890/vocal-stack/actions/workflows/ci.yml)
-[![minified and gzipped size](https://img.shields.io/bundlephobia/minzip/vocal-stack)](https://bundlephobia.com/package/vocal-stack)
-[![Node.js](https://img.shields.io/node/v/vocal-stack.svg)](https://www.npmjs.com/package/vocal-stack)
-[![license](https://img.shields.io/npm/l/vocal-stack.svg)](https://github.com/Gaurav890/vocal-stack/blob/main/LICENSE)
+[![MIT license](https://img.shields.io/npm/l/vocal-stack)](https://github.com/Gaurav890/vocal-stack/blob/main/LICENSE)
 
-[Install in 60 seconds](#quick-start) ·
-[Run the demo](#try-the-demo) ·
-[Watch video](https://github.com/user-attachments/assets/ad7e6b0c-5196-4a7b-bf30-2d86a5dad50c) ·
-[Download MP4](https://github.com/Gaurav890/vocal-stack/blob/main/.github/assets/vocal-stack-overview.mp4?raw=true) ·
-[Read the API](https://github.com/Gaurav890/vocal-stack/blob/main/docs/API.md) ·
-[⭐ Star vocal-stack](https://github.com/Gaurav890/vocal-stack)
+[Quick start](#quick-start) · [See the demo](#try-the-demo) · [Production guide](https://github.com/Gaurav890/vocal-stack/blob/main/docs/PRODUCTION.md) · [Star on GitHub](https://github.com/Gaurav890/vocal-stack)
 
-</div>
+## Quick start
 
-![vocal-stack — reliability between the model and the microphone](https://raw.githubusercontent.com/Gaurav890/vocal-stack/main/.github/assets/vocal-stack-overview.jpg)
-
-https://github.com/user-attachments/assets/ad7e6b0c-5196-4a7b-bf30-2d86a5dad50c
-
-## The short version
-
-Models stream arbitrary text fragments. TTS engines need meaningful, speakable units. Listeners can
-interrupt halfway through a word, and generated text is not the same thing as audio they actually
-heard.
-
-`vocal-stack` is the small reliability layer between those systems:
-
-```text
-model deltas → vocal-stack → speech segments → your TTS → playback acknowledgements
-```
-
-It normalizes and segments streaming text, settles turns immediately on barge-in, reconstructs the
-text confirmed as played, records provider-neutral latency metrics, and makes voice failures
-repeatable in tests—including failures captured from a real turn.
-
-It is **not** another voice-agent framework. Bring your own model, VAD, STT, TTS, transport, and
-orchestration.
-
-## Is this for your stack?
-
-| You need… | Use vocal-stack? |
-| --- | :---: |
-| A reliability layer for a custom TypeScript voice pipeline | **Yes** |
-| Natural TTS boundaries from arbitrary model chunks | **Yes** |
-| Barge-in that settles even when upstream ignores cancellation | **Yes** |
-| A record of what was generated versus what was actually heard | **Yes** |
-| Deterministic stall, interruption, and failure tests | **Yes** |
-| A portable trace that turns a production failure into a regression test | **Yes** |
-| A VAD, STT/TTS client, WebRTC transport, or telephony platform | No—keep your existing provider or framework |
-
-## Install
+Install the package in a Node.js 22+ project, or start in an empty directory.
 
 ```sh
 npm install vocal-stack
 ```
 
-Requires Node.js 22+. Ships ESM and CommonJS, works in modern browsers, and has **zero runtime
-dependencies**.
+Save the example as `voice-demo.mjs` and run `node voice-demo.mjs`. It uses synthetic text and
+simulates playback acknowledgements.
 
-For features available in your installed version, read the [changelog](CHANGELOG.md). The trace
-and production examples below describe the repository build.
-
-## Try the demo
-
-From a checkout, run `npm ci` and `npm run demo`. The browser demo shows a completed turn, barge-in
-after partial playback, and an acknowledgement timeout. It uses synthetic input and simulated
-playback, so it runs without API keys. Export metadata with speech omitted, or download a separate
-synthetic trace and replay it locally against a virtual clock.
-
-## Quick start
-
-This example runs locally with a simulated player. In your application, resolve the player promise
-once your audio transport confirms playback for that segment.
-
-```ts
+<!-- ci:run quickstart -->
+```js
 import { countSpeechCharacters } from 'vocal-stack/text';
 import { createVoicePipeline } from 'vocal-stack/turn';
 
-async function* modelText(signal: AbortSignal): AsyncIterable<string> {
-  for (const delta of ['Read [the ', 'guide](https://example.com) ', 'before continuing.']) {
-    if (signal.aborted) return;
-    yield delta;
-  }
-}
-
-async function simulatePlayback(text: string): Promise<void> {
-  console.log(text);
-}
-
-const pipeline = createVoicePipeline({
-  text: { mode: 'balanced' },
-});
-
+const pipeline = createVoicePipeline({ playback: { timeoutMs: 2_000 } });
 const turn = pipeline.startTurn({
-  id: 'answer-1',
-  source: modelText,
+  id: 'first-turn',
+  source: async function* () {
+    yield 'Read [the ';
+    yield 'guide](https://example.com) before continuing.';
+  },
 });
 
 for await (const event of turn.events) {
   if (event.type !== 'speech.segment') continue;
 
-  await simulatePlayback(event.segment.text);
+  // Simulate a player confirming that it finished this segment.
   turn.acknowledgePlayback({
     segmentId: event.segment.id,
     charactersPlayed: countSpeechCharacters(event.segment.text),
   });
 }
 
-const result = await turn.result;
-console.log(result.outcome);   // "completed"
-console.log(result.heardText); // "Read the guide before continuing."
+const { outcome, heardText } = await turn.result;
+console.log(outcome);
+console.log(heardText);
 ```
 
-Call this from your VAD or input-activity handler:
-
-```ts
-turn.interrupt({ reason: 'barge-in' });
+```text
+completed
+Read the guide before continuing.
 ```
 
-The local event stream closes promptly even if the model source ignores cancellation. Your
-application owns synthesis, audio queues, and the transport. See the
-[production integration guide](docs/PRODUCTION.md) for playback-aware completion, error handling,
-and rollout checks.
+For real audio, give your synthesis and playback code `turn.signal`, then acknowledge characters
+as the player confirms them. On barge-in, call `turn.interrupt({ reason: 'barge-in' })` and stop or
+clear the transport's audio for that turn. The library discards undelivered speech events and
+preserves the confirmed playback prefix. [Production integration guide](https://github.com/Gaurav890/vocal-stack/blob/main/docs/PRODUCTION.md)
 
-## What it handles
+## Try the demo
 
-| Voice-pipeline failure mode | vocal-stack behavior |
-| --- | --- |
-| Markdown, URLs, or sentences split across chunks | Parses incrementally; chunk boundaries do not change the normalized result |
-| Tiny model deltas sound unnatural when spoken | Emits Unicode-safe sentence, clause, word, timeout, and maximum-length segments |
-| Upstream hangs during barge-in | Aborts, cancels the reader/iterator, suppresses late deltas, and settles locally |
-| Generated text is treated as heard text | Reconstructs heard text only from monotonic playback acknowledgements |
-| Providers report incompatible lifecycle metrics | Normalizes stage markers and derived latency metrics with monotonic timing |
-| Stall and failure tests depend on real time | Runs declarative scenarios against a virtual clock |
-| A production-only timing bug cannot be reproduced | Records the event timeline and converts it into a deterministic scenario |
+The demo uses synthetic input and simulated playback. The four screenshots show what to inspect
+after a successful turn, a barge-in, a playback timeout, and a trace replay.
 
-## Use only the layer you need
+**Barge-in.** The model generated 116 characters before interruption. Playback confirmed 58, and
+the turn retains that confirmed prefix.
 
-Every stable v2 capability has its own entry point. Root imports are also supported.
+![Interrupted Vocal Stack turn showing 116 generated characters and 58 acknowledged characters](.github/assets/vocal-stack-02-interruption.png)
 
-| Entry point | Purpose |
-| --- | --- |
-| `vocal-stack/text` | Streaming normalization and speech segmentation |
-| `vocal-stack/turn` | Turn lifecycle, interruption, and playback acknowledgement |
-| `vocal-stack/telemetry` | Stage markers, metrics, sinks, and JSON/JSONL export |
-| `vocal-stack/testing` | Virtual time, scenario execution, fixtures, and assertions |
-| `vocal-stack/trace` | Privacy-safe turn recording and versioned JSON/JSONL traces |
+<details>
+<summary>Successful streaming turn</summary>
 
-The v1 entry points—`vocal-stack/sanitizer`, `vocal-stack/flow`, and
-`vocal-stack/monitor`—remain available as deprecated compatibility APIs throughout v2.
+Raw model deltas become normalized speech segments. The turn completes after the simulated player
+acknowledges every segment.
 
-### Speech-safe text
+![Completed turn showing raw model deltas, speech segments, and confirmed heard text](.github/assets/vocal-stack-01-live-turn.png)
 
-```ts
-import { normalizeForSpeech, segmentSpeechStream } from 'vocal-stack/text';
+</details>
 
-normalizeForSpeech('Read [the guide](https://example.com).');
-// => "Read the guide."
+<details>
+<summary>Playback timeout</summary>
 
-for await (const segment of segmentSpeechStream(modelDeltas, {
-  mode: 'balanced',
-  minChars: 24,
-  targetChars: 120,
-  maxChars: 240,
-  maxWaitMs: 250,
-})) {
-  await tts.send(segment.text);
-}
-```
+The source finishes while acknowledgements are missing. The turn reports `VOICE_PLAYBACK_TIMEOUT`
+and keeps the text confirmed before the timeout.
 
-Normalization preserves sentence punctuation, contractions, whitespace, Markdown link labels,
-emoji, combining characters, and CJK text across arbitrary chunk boundaries. By default it omits
-fenced code, images, bare URLs, and email addresses. Numbers, dates, currencies, and pronunciations
-stay untouched for the TTS provider.
+![Failed turn showing the playback timeout error and the prefix confirmed before failure](.github/assets/vocal-stack-03-failure-state.png)
 
-Use `mode: 'source'` when your provider expects low-buffering source deltas.
+</details>
 
-### Honest turn outcomes
+<details>
+<summary>Trace export and replay</summary>
 
-Every turn has independent state, so one pipeline can run concurrent responses safely. Outcomes are
-explicit: `completed`, `interrupted`, or `failed`.
+The metadata export omits speech text. A separate file with synthetic text reproduces the completed
+turn with a virtual clock. The replay reports matching playback and zero pending timers.
 
-The result keeps these separate:
+![Trace panel showing a speech-free metadata export and a matching synthetic replay with zero pending timers](.github/assets/vocal-stack-04-trace-replay.png)
 
-- `generatedText`: everything produced by the model source;
-- `heardText`: only acknowledged playback;
-- `acknowledgementConfidence`: `none`, `partial`, or `complete`;
-- `segments`, `diagnostics`, `metrics`, and the original failure cause when applicable.
+</details>
 
-Playback acknowledgements are grapheme-counted, monotonic, range-checked, and ordered by segment.
-Invalid acknowledgements throw a stable `VoicePipelineError`.
-
-### Privacy-safe telemetry
-
-```ts
-turn.recordStage({ stage: 'llm', phase: 'start', operationId: 'response-1' });
-turn.recordStage({ stage: 'llm', phase: 'first-output', operationId: 'response-1' });
-turn.recordStage({ stage: 'llm', phase: 'end', operationId: 'response-1' });
-```
-
-Built-in stages cover `turn-detection`, `stt`, `llm`, `tool`, `tts`, `playback`, and
-`realtime-model`; namespaced custom stages are supported. Durations use a monotonic clock, while a
-separate wall-clock timestamp supports correlation across systems.
-
-Telemetry contains lifecycle, timing, count, and outcome fields—not prompts, transcripts, tool
-arguments, or speech text. Sink failures never break the turn. See the
-[telemetry guide](https://github.com/Gaurav890/vocal-stack/blob/main/docs/TELEMETRY.md) for the metric
-schema and an OpenTelemetry recipe.
-
-### Deterministic voice tests
-
-```ts
-import { createVoicePipeline } from 'vocal-stack/turn';
-import { expectVoiceScenario, runVoiceScenario, VirtualClock } from 'vocal-stack/testing';
-
-const clock = new VirtualClock();
-const pipeline = createVoicePipeline({
-  clock,
-  text: { minChars: 5, targetChars: 24, maxChars: 80, maxWaitMs: 800 },
-});
-
-const scenario = await runVoiceScenario({
-  pipeline,
-  timeline: [
-    { atMs: 0, type: 'delta', text: 'Let me ' },
-      { atMs: 700, type: 'delta', text: 'check that. ' },
-    { atMs: 850, type: 'playback.ack', segment: 0, charactersPlayed: 8 },
-    { atMs: 900, type: 'interrupt', reason: 'barge-in' },
-  ],
-});
-
-expectVoiceScenario(scenario)
-  .toHaveOutcome('interrupted')
-  .toHaveHeardText('Let me c')
-  .toSettleWithin(20)
-  .toHaveNoPendingTimers();
-```
-
-Timeline steps also cover source completion/error, stage markers, consumer cancellation, stalls,
-and playback acknowledgements. Reusable barge-in, stalled-response, and source-failure fixtures are
-included.
-
-### Turn a real failure into a test
-
-```ts
-import {
-  expectVoiceScenario,
-  runVoiceScenario,
-  scenarioFromTrace,
-  VirtualClock,
-} from 'vocal-stack/testing';
-import { createVoiceTraceRecorder, exportVoiceTraceJson } from 'vocal-stack/trace';
-import { createVoicePipeline } from 'vocal-stack/turn';
-
-// Use 'full' only for a controlled test with synthetic input.
-const recorder = createVoiceTraceRecorder({ content: 'full' });
-
-const livePipeline = createVoicePipeline({
-  trace: { sinks: [recorder] },
-});
-
-// Run the live turn, including playback acknowledgements and possible interruption.
-const trace = recorder.getTrace('turn-123');
-if (!trace) throw new Error('Trace not found');
-
-const incidentJson = exportVoiceTraceJson(trace);
-// Write incidentJson to your existing logs or incident store.
-
-const replayPlan = scenarioFromTrace(trace);
-const clock = new VirtualClock();
-const replay = await runVoiceScenario({
-  pipeline: createVoicePipeline({ clock, ...replayPlan.pipelineOptions }),
-  turnId: replayPlan.turnId,
-  timeline: replayPlan.timeline,
-});
-
-expectVoiceScenario(replay)
-  .toHaveOutcome('interrupted')
-  .toHaveNoPendingTimers();
-```
-
-`createVoiceTraceRecorder()` stores timing, counts, boundaries, stages, acknowledgements, and
-outcomes with **speech text omitted by default**. Exact text replay needs a text-bearing trace.
-Delta-by-delta redaction can miss sensitive values split across chunks. Prefer synthetic replay
-fixtures or apply a reviewed redaction process before retaining or sharing incident content. See
-the [trace privacy guidance](docs/PRODUCTION.md#trace-and-telemetry-data).
-
-## Provider recipes
-
-Provider SDKs stay out of the runtime dependency graph. Copyable, compile-checked recipes show how
-to connect the package to common voice stacks:
-
-- [AI SDK + ElevenLabs](https://github.com/Gaurav890/vocal-stack/tree/main/recipes/ai-sdk-elevenlabs)
-- [OpenAI Realtime](https://github.com/Gaurav890/vocal-stack/tree/main/recipes/openai-realtime)
-- [LiveKit Node](https://github.com/Gaurav890/vocal-stack/tree/main/recipes/livekit-node)
-- [Deepgram Flux](https://github.com/Gaurav890/vocal-stack/tree/main/recipes/deepgram-flux)
-
-## Documentation
-
-- [API reference](https://github.com/Gaurav890/vocal-stack/blob/main/docs/API.md)
-- [Production integration and rollout](docs/PRODUCTION.md)
-- [Telemetry and OpenTelemetry](https://github.com/Gaurav890/vocal-stack/blob/main/docs/TELEMETRY.md)
-- [v1 → v2 migration](https://github.com/Gaurav890/vocal-stack/blob/main/docs/MIGRATION.md)
-- [Reproducible benchmarks](https://github.com/Gaurav890/vocal-stack/blob/main/docs/BENCHMARKS.md)
-- [Interactive browser demo](stackblitz-demos/03-full-pipeline/README.md)
-- [Examples](https://github.com/Gaurav890/vocal-stack/tree/main/examples)
-- [Public roadmap](https://github.com/Gaurav890/vocal-stack/blob/main/ROADMAP.md)
-
-## Scope
-
-VAD models, semantic end-of-turn detection, STT/TTS clients, WebRTC, telephony, audio DSP, model
-orchestration, and hosted dashboards are intentionally out of scope. Use `vocal-stack` alongside a
-full framework when those capabilities are needed.
-
-## Development
+Run the inspector from a repository checkout. Use Node.js 24 for the development toolchain.
 
 ```sh
-nvm use
 npm ci
-npm run check
+npm run demo
 ```
 
-CI tests Node.js 22.12, 24, and 26; enforces coverage and package-size thresholds; validates ESM,
-CommonJS, and types from the packed artifact; compiles provider recipes; audits the development
-toolchain; and runs browser smoke tests in Chromium, Firefox, and WebKit.
+Open the address Vite prints. [Demo walkthrough](https://github.com/Gaurav890/vocal-stack/tree/main/stackblitz-demos/03-full-pipeline)
 
-Contributions are welcome—especially integration reports, chunk-boundary fixtures, failure
-scenarios, provider recipes, and documentation corrections. Read
-[CONTRIBUTING.md](https://github.com/Gaurav890/vocal-stack/blob/main/CONTRIBUTING.md) before opening a
-pull request. Report security issues through the private process in
-[SECURITY.md](https://github.com/Gaurav890/vocal-stack/blob/main/SECURITY.md).
+## What can I use?
 
-## Help make voice pipelines more reliable
+| Entry point | Use it to |
+| --- | --- |
+| `vocal-stack/text` | Normalize streamed text and emit speech-friendly segments. |
+| `vocal-stack/turn` | Cancel a turn, enforce deadlines, and track confirmed playback. |
+| `vocal-stack/telemetry` | Measure provider stages, time to first output, and terminal outcomes. |
+| `vocal-stack/testing` | Reproduce interruptions and timeouts with a virtual clock. |
+| `vocal-stack/trace` | Record and export versioned turn timelines. |
 
-If `vocal-stack` saves you from rebuilding this reliability glue, [star the repository](https://github.com/Gaurav890/vocal-stack).
-Stars help other TypeScript voice developers find the project. If you ship it in a real pipeline,
-an [integration report](https://github.com/Gaurav890/vocal-stack/issues/new?template=integration-feedback.yml)
-is even more valuable.
+Use `generatedText` to inspect the source output and `heardText` to carry confirmed playback into
+the next turn. Trace recording stores timing and counts by default. Use `scenarioFromTrace()` from
+`vocal-stack/testing` to replay a trace that includes speech, such as a synthetic test fixture.
+[Trace privacy guidance](https://github.com/Gaurav890/vocal-stack/blob/main/docs/PRODUCTION.md#trace-and-telemetry-data)
 
-## License
+## Integrate with your stack
 
-[MIT](https://github.com/Gaurav890/vocal-stack/blob/main/LICENSE)
+- [Production integration](https://github.com/Gaurav890/vocal-stack/blob/main/docs/PRODUCTION.md) covers audio cancellation, buffer limits, telemetry, and rollout.
+- [Provider recipes](https://github.com/Gaurav890/vocal-stack/tree/main/recipes) cover streaming TTS, realtime lifecycle events, metrics, and barge-in.
+- [API reference](https://github.com/Gaurav890/vocal-stack/blob/main/docs/API.md), [TypeScript example](https://github.com/Gaurav890/vocal-stack/blob/main/examples/v2-quickstart.ts), and [v1 migration](https://github.com/Gaurav890/vocal-stack/blob/main/docs/MIGRATION.md) help you choose the right entry point.
+
+## Overview video
+
+![Vocal Stack overview poster](https://raw.githubusercontent.com/Gaurav890/vocal-stack/main/.github/assets/vocal-stack-overview.jpg)
+
+https://github.com/user-attachments/assets/ad7e6b0c-5196-4a7b-bf30-2d86a5dad50c
+
+[Watch video](https://github.com/user-attachments/assets/ad7e6b0c-5196-4a7b-bf30-2d86a5dad50c) · [Download MP4](https://github.com/Gaurav890/vocal-stack/blob/main/.github/assets/vocal-stack-overview.mp4?raw=true)
+
+## Feedback and contributions
+
+Share which provider and audio transport you use, roughly how long your first working turn took,
+and where you got stuck. [Share integration feedback](https://github.com/Gaurav890/vocal-stack/issues/new?template=integration-feedback.yml)
+
+[Contributing](https://github.com/Gaurav890/vocal-stack/blob/main/CONTRIBUTING.md) · [Roadmap](https://github.com/Gaurav890/vocal-stack/blob/main/ROADMAP.md) · [Changelog](https://github.com/Gaurav890/vocal-stack/blob/main/CHANGELOG.md) · [Security](https://github.com/Gaurav890/vocal-stack/blob/main/SECURITY.md) · [MIT license](https://github.com/Gaurav890/vocal-stack/blob/main/LICENSE)
