@@ -1,0 +1,166 @@
+import type { AudioMessage, BrowserMessage, ServerMessage, TurnOutcome } from './protocol.js';
+
+interface PlaybackTurn {
+  id: string;
+  queue: AudioMessage[];
+  nextSequence: number;
+  source?: AudioBufferSourceNode;
+  decoding: boolean;
+  stopped: boolean;
+}
+
+function element<T extends HTMLElement = HTMLElement>(id: string): T {
+  const node = document.getElementById(id);
+  if (!node) throw new Error(`Missing #${id}`);
+  return node as T;
+}
+
+const playButton = element<HTMLButtonElement>('play');
+const interruptButton = element<HTMLButtonElement>('interrupt');
+const status = element('status');
+const playback = element('playback');
+const generated = element('generated');
+const confirmed = element('confirmed');
+const history = element('history');
+
+const outcomes: Record<TurnOutcome, string> = {
+  completed: 'Turn completed',
+  interrupted: 'Turn interrupted',
+  failed: 'Turn failed',
+};
+const socket = new WebSocket(`ws://${location.host}/turns`);
+let active: PlaybackTurn | undefined;
+let audio: AudioContext | undefined;
+
+function send(message: BrowserMessage) {
+  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+}
+
+function stop(turn: PlaybackTurn) {
+  turn.stopped = true;
+  turn.queue.length = 0;
+  if (turn.source) {
+    turn.source.onended = null;
+    turn.source.disconnect();
+    turn.source.stop();
+    turn.source = undefined;
+  }
+  playback.textContent = 'Idle';
+  interruptButton.disabled = true;
+}
+
+async function playNext(turn: PlaybackTurn, context: AudioContext) {
+  if (turn.stopped || turn.source || turn.decoding) return;
+  const clip = turn.queue.shift();
+  if (!clip) return;
+
+  turn.decoding = true;
+  playback.textContent = `Preparing segment ${clip.sequence + 1}`;
+  try {
+    const bytes = Uint8Array.from(atob(clip.data), (character) => character.charCodeAt(0));
+    const buffer = await context.decodeAudioData(bytes.buffer);
+    if (active !== turn || turn.stopped) return;
+
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(context.destination);
+    source.onended = () => {
+      source.disconnect();
+      if (turn.stopped || active !== turn || turn.source !== source) return;
+      turn.source = undefined;
+      send({ type: 'playback.ended', turnId: turn.id, segmentId: clip.segmentId });
+      playback.textContent = 'Idle';
+      void playNext(turn, context);
+    };
+    source.start();
+    turn.source = source;
+    playback.textContent = `Playing segment ${clip.sequence + 1}`;
+  } catch {
+    if (active === turn && !turn.stopped) {
+      stop(turn);
+      send({ type: 'playback.failed', turnId: turn.id });
+    }
+  } finally {
+    turn.decoding = false;
+  }
+}
+
+function startPlayback() {
+  playButton.disabled = true;
+  status.textContent = 'Starting turn…';
+  // Unlock audio inside the click handler before the server sends any clips.
+  audio ??= new AudioContext();
+  return audio.resume();
+}
+
+playButton.addEventListener('click', async () => {
+  try {
+    await startPlayback();
+    send({ type: 'start' });
+  } catch {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    status.textContent = 'Could not start browser audio. Try again.';
+    playButton.disabled = false;
+  }
+});
+
+interruptButton.addEventListener('click', () => {
+  if (!active) return;
+  stop(active);
+  status.textContent = 'Stopping turn…';
+  send({ type: 'interrupt', turnId: active.id });
+});
+
+socket.addEventListener('message', ({ data }) => {
+  const message = JSON.parse(data) as ServerMessage;
+  if (message.type === 'ready') {
+    element('mode').textContent = message.mode === 'fixture' ? 'Fixture audio' : 'ElevenLabs audio';
+    status.textContent = 'Ready to play';
+    playButton.disabled = false;
+    return;
+  }
+  if (message.type === 'turn.started') {
+    active = {
+      id: message.turnId,
+      queue: [],
+      nextSequence: 0,
+      decoding: false,
+      stopped: false,
+    };
+    generated.textContent = '';
+    confirmed.textContent = 'No segment confirmed yet.';
+    history.textContent = message.previousHeardText.trimEnd() || 'No previous playback.';
+    interruptButton.disabled = false;
+    status.textContent = 'Turn in progress';
+    return;
+  }
+  if (!active || message.turnId !== active.id) return;
+  if (message.type === 'turn.result') {
+    stop(active);
+    generated.textContent = message.generatedText.trimEnd();
+    confirmed.textContent = message.heardText.trimEnd() || 'No segment confirmed.';
+    status.textContent = message.errorCode
+      ? `${outcomes[message.outcome]} · ${message.errorCode}`
+      : outcomes[message.outcome];
+    active = undefined;
+    playButton.disabled = false;
+    return;
+  }
+  if (active.stopped) return;
+  if (message.type === 'model.delta') {
+    generated.append(message.text);
+  } else if (message.type === 'playback.confirmed') {
+    confirmed.textContent = message.heardText.trimEnd();
+  } else if (message.type === 'audio' && message.sequence === active.nextSequence && audio) {
+    active.nextSequence++;
+    active.queue.push(message);
+    void playNext(active, audio);
+  }
+});
+
+socket.addEventListener('close', () => {
+  if (active) stop(active);
+  active = undefined;
+  playButton.disabled = true;
+  status.textContent = 'Disconnected. Reload the page to connect again.';
+});

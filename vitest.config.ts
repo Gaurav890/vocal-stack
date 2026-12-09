@@ -4,7 +4,12 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
-    exclude: ['tests/browser/**', '**/node_modules/**', '**/dist/**'],
+    exclude: [
+      'tests/browser/**',
+      'examples/browser-playback/**',
+      '**/node_modules/**',
+      '**/dist/**',
+    ],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html', 'lcov'],

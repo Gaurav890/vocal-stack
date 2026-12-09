@@ -15,5 +15,6 @@
       "vocal-stack/*": ["./src/*/index.ts"]
     }
   },
-  "include": ["recipes/**/*.ts", "examples/**/*.ts"]
+  "include": ["recipes/**/*.ts", "examples/**/*.ts"],
+  "exclude": ["examples/browser-playback"]
 }
