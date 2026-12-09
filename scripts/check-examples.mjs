@@ -49,6 +49,7 @@ for (const exampleRoot of ['examples', 'stackblitz-demos']) {
       run(process.execPath, ['--check', file], directory);
     }
     if (exampleRoot === 'stackblitz-demos') run('npm', ['run', 'build'], directory);
+    if (entry.name === 'browser-playback') run('npm', ['test'], directory);
   }
 }
 

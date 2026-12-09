@@ -1,0 +1,171 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, sans-serif;
+  color: #eaf2f6;
+  background: #10141b;
+  --muted: #adbac9;
+  --border: #334151;
+  --accent: #94ead9;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  width: min(960px, 100% - 48px);
+  margin: clamp(32px, 10vh, 100px) auto;
+}
+
+header p {
+  margin: 0;
+}
+
+.project {
+  color: var(--accent);
+  font-size: 0.95rem;
+  font-weight: 650;
+}
+
+h1 {
+  font-size: clamp(2.6rem, 8vw, 4.4rem);
+  letter-spacing: -0.04em;
+  line-height: 1.05;
+  margin: 12px 0 16px;
+}
+
+.intro {
+  color: var(--muted);
+  max-width: 58ch;
+  line-height: 1.55;
+}
+
+.turn {
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: #171e27;
+  margin-top: 32px;
+  overflow: hidden;
+}
+
+.turn-header,
+.controls,
+.transcripts section {
+  padding: 18px 22px;
+}
+
+.turn-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  border-bottom: 1px solid var(--border);
+  font:
+    0.85rem / 1.4 ui-monospace,
+    monospace;
+  color: var(--muted);
+}
+
+#playback {
+  color: var(--accent);
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+button {
+  font: inherit;
+  font-weight: 650;
+  padding: 10px 16px;
+  min-height: 44px;
+  border-radius: 8px;
+  border: 1px solid #6e7e90;
+  background: transparent;
+  color: #eaf2f6;
+  cursor: pointer;
+}
+
+#play:not(:disabled) {
+  color: #112824;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+#status {
+  margin: 0 0 0 auto;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.transcripts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--border);
+  border-top: 1px solid var(--border);
+}
+
+.transcripts section {
+  min-width: 0;
+  min-height: 132px;
+  background: #161d25;
+}
+
+.transcripts .history {
+  grid-column: 1 / -1;
+  min-height: 104px;
+}
+
+h2 {
+  font-size: 0.85rem;
+  font-weight: 650;
+  color: var(--muted);
+  margin: 0 0 12px;
+}
+
+.transcripts p {
+  margin: 0;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+#confirmed {
+  color: var(--accent);
+}
+
+@media (max-width: 560px) {
+  main {
+    width: calc(100% - 32px);
+  }
+
+  .transcripts {
+    grid-template-columns: 1fr;
+  }
+
+  .transcripts section {
+    min-height: 104px;
+  }
+
+  #status {
+    flex-basis: 100%;
+    margin: 2px 0 0;
+  }
+}

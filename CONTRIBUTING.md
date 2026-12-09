@@ -20,6 +20,8 @@ npm run build
 npm run test:browser
 ```
 
+The browser matrix installs the starter's pinned npm dependencies before starting the audio tests.
+
 ## Pull requests
 
 - Add a regression test before or with every behavior fix.

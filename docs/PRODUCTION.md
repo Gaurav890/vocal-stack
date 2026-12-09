@@ -5,6 +5,10 @@ The playback-aware completion, turn limits, and trace APIs in this guide are ava
 
 ## Connect the audio transport
 
+The [browser playback starter](https://github.com/Gaurav890/vocal-stack/tree/main/examples/browser-playback)
+puts the lifecycle below behind a small browser player. It plays audio locally, stops on
+interruption, and feeds confirmed playback into the next scripted reply.
+
 Give each response an opaque, unique turn ID. Pass the source's signal to the model request and
 `turn.signal` to synthesis and playback. Keep the transport queue scoped to that turn ID and clear
 it on abort. Check the signal before forwarding data that was already in flight. Audio the remote
@@ -110,7 +114,8 @@ committed, verify the underlying operation before issuing it again.
    complete, interrupted, and failed scenarios plus a trace export and replay.
 2. Exercise your actual model, TTS, and audio transport in staging. Verify that the player stops
    during an in-flight segment, that late provider audio is discarded, and that a reconnect or
-   source timeout releases resources. The supplied fixtures use simulated playback.
+   source timeout releases resources. The inspector uses simulated playback. The browser
+   starter exercises a real player with prerecorded fixture audio.
 3. Give one integration owner the rollout and incident response. Start with a small traffic
    cohort. Compare failures by stable error code, provider first-output latency, and acknowledged
    characters against baseline. Track audio overlap after barge-in through the transport.

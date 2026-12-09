@@ -8,9 +8,9 @@ See the [2.2.0 release](https://github.com/Gaurav890/vocal-stack/releases/tag/v2
 ## Now
 
 - Keep the zero-key README quickstart executable against the packed package in CI.
-- Dogfood a published npm release in a downstream TypeScript project with one real TTS provider
-  and audio player. Exercise a completed turn, barge-in during playback, and an acknowledgement
-  timeout. Check that the player drops late audio and preserves the confirmed playback prefix.
+- Use the [browser playback starter](examples/browser-playback) to dogfood the published package
+  with a real TTS provider. The fixture suite exercises real browser playback, barge-in, late
+  audio, and an acknowledgement timeout. Capture the same outcomes with live synthesis.
 - Run the package in three external TypeScript voice projects and collect integration feedback.
   Use the first correctly cancelled reply with a confirmed playback prefix as a candidate
   integration milestone. Track the count of successful setups out of the pilots attempted,
@@ -18,8 +18,6 @@ See the [2.2.0 release](https://github.com/Gaurav890/vocal-stack/releases/tag/v2
 
 ## Next
 
-- Turn the verified provider integration into a small starter with explicit assumptions, a
-  simulated player for CI, and a staging checklist for real audio.
 - Add a hosted, key-free inspector so developers can try the scenarios without cloning the repo.
 - Automate the fresh-install smoke test for each public npm release. Explore trusted publishing
   with provenance and a maintainer approval step.
