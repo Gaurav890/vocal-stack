@@ -47,6 +47,26 @@ test('completes after real clip playback ends in the browser', async ({ page }) 
   expect(errors).toEqual([]);
 });
 
+test('reports a browser audio device that never starts and allows retry', async ({ page }) => {
+  await page.addInitScript(() => {
+    const { resume } = AudioContext.prototype;
+    AudioContext.prototype.resume = () => {
+      AudioContext.prototype.resume = resume;
+      return new Promise<never>(() => {});
+    };
+  });
+  await page.goto(origin);
+  await playReply(page);
+  await expect(page.getByRole('status')).toHaveText('Could not start browser audio. Try again.', {
+    timeout: 6_000,
+  });
+  expect(await audioCounts(page)).toEqual({ started: 0, stopped: 0 });
+
+  await playReply(page);
+  await expect(page.getByRole('status')).toHaveText('Turn completed', { timeout: 10_000 });
+  await expect(page.locator('#confirmed')).toHaveText(initialReply);
+});
+
 test('barge-in stops speech, drops stale audio, and passes only confirmed text to the next turn', async ({
   page,
 }) => {

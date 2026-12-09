@@ -49,6 +49,11 @@ function stop(turn: PlaybackTurn) {
   interruptButton.disabled = true;
 }
 
+function disposeAudio() {
+  if (audio) void audio.close().catch(() => {});
+  audio = undefined;
+}
+
 async function playNext(turn: PlaybackTurn, context: AudioContext) {
   if (turn.stopped || turn.source || turn.decoding) return;
   const clip = turn.queue.shift();
@@ -85,12 +90,26 @@ async function playNext(turn: PlaybackTurn, context: AudioContext) {
   }
 }
 
-function startPlayback() {
+async function startPlayback() {
   playButton.disabled = true;
   status.textContent = 'Starting turn…';
   // Unlock audio inside the click handler before the server sends any clips.
   audio ??= new AudioContext();
-  return audio.resume();
+  const context = audio;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      context.resume(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Audio could not start')), 4_000);
+      }),
+    ]);
+  } catch (error) {
+    disposeAudio();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 playButton.addEventListener('click', async () => {
@@ -161,6 +180,7 @@ socket.addEventListener('message', ({ data }) => {
 socket.addEventListener('close', () => {
   if (active) stop(active);
   active = undefined;
+  disposeAudio();
   playButton.disabled = true;
   status.textContent = 'Disconnected. Reload the page to connect again.';
 });

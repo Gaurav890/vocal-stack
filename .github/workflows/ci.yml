@@ -134,6 +134,15 @@ jobs:
       - name: Install browser
         run: npx playwright install --with-deps ${{ matrix.browser }}
 
+      - name: Start an audio sink for headless Firefox
+        if: matrix.browser == 'firefox'
+        run: |
+          sudo apt-get install -y pulseaudio pulseaudio-utils
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=browser_test
+          pactl set-default-sink browser_test
+          echo "PULSE_SINK=browser_test" >> "$GITHUB_ENV"
+
       - name: Build package
         run: npm run build
 
