@@ -1,4 +1,5 @@
 export { createVoicePipeline } from './pipeline';
+export { type PlayVoiceTurnOptions, playVoiceTurn, type VoiceSegmentPlayer } from './playback';
 export type {
   AcknowledgementConfidence,
   PlaybackAcknowledgement,

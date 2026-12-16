@@ -13,6 +13,8 @@ See the [2.2.0 release](https://github.com/Gaurav890/vocal-stack/releases/tag/v2
 - Use the [browser playback starter](examples/browser-playback) to dogfood the published package
   with a real TTS provider. The fixture suite exercises real browser playback, barge-in, late
   audio, and an acknowledgement timeout. Capture the same outcomes with live synthesis.
+- Exercise the [Twilio playback recipe](recipes/twilio-media-streams) on a staging call. Measure
+  how quickly barge-in stops queued audio and compare confirmed text with the caller's audio.
 - Run the package in three external TypeScript voice projects and collect integration feedback.
   Use the first correctly cancelled reply with a confirmed playback prefix as a candidate
   integration milestone. Track the count of successful setups out of the pilots attempted,

@@ -20,6 +20,7 @@ const sampleDeltas = [
 const maxUploadBytes = 2_000_000;
 const element = (id) => document.getElementById(id);
 const startButton = element('start-btn');
+const sourceStallButton = element('source-stall-btn');
 const failureButton = element('failure-btn');
 const interruptButton = element('interrupt-btn');
 const downloadButton = element('download-trace-btn');
@@ -41,6 +42,7 @@ function setStatus(id, text, tone = 'idle') {
 
 function updateControls() {
   startButton.disabled = busy;
+  sourceStallButton.disabled = busy;
   failureButton.disabled = busy;
   interruptButton.disabled = !activeTurn || activeTurn.signal.aborted;
   downloadButton.disabled = busy || !trace;
@@ -108,11 +110,13 @@ function showResult(result) {
       );
       break;
     case 'failed': {
-      const detail =
-        result.error?.code === 'VOICE_PLAYBACK_TIMEOUT'
-          ? 'Playback acknowledgement timed out.'
-          : 'The turn failed.';
-      setStatus('run-status', `${detail} ${result.error?.code ?? ''}`, 'failed');
+      const code = result.error?.code;
+      const details = {
+        VOICE_SOURCE_READ_TIMEOUT:
+          'The model stopped sending text. Confirmed playback was preserved.',
+        VOICE_PLAYBACK_TIMEOUT: 'Playback acknowledgement timed out.',
+      };
+      setStatus('run-status', `${details[code] ?? 'The turn failed.'} ${code ?? ''}`, 'failed');
       break;
     }
   }
@@ -128,8 +132,10 @@ function setRecordedTraces(fullTrace, metadataTrace) {
   setStatus('replay-output', 'Replay runs locally with a virtual clock.');
 }
 
-async function runTurn(simulateTimeout) {
+async function runTurn(scenario) {
   if (busy) return;
+  const stallSource = scenario === 'source-stall';
+  const stallPlayback = scenario === 'playback-timeout';
   busy = true;
   trace = undefined;
   metadata = undefined;
@@ -147,7 +153,12 @@ async function runTurn(simulateTimeout) {
   const pipeline = createVoicePipeline({
     text: { minChars: 16, targetChars: 72, maxChars: 160, maxWaitMs: 360 },
     playback: { timeoutMs: 650 },
-    limits: { timeoutMs: 6_000, maxQueuedEvents: 32, maxTextCodeUnits: 4_096 },
+    limits: {
+      timeoutMs: 6_000,
+      maxQueuedEvents: 32,
+      maxTextCodeUnits: 4_096,
+      ...(stallSource ? { sourceReadTimeoutMs: 1_000 } : {}),
+    },
     stallCues: { enabled: true, delayMs: 260, text: 'One moment.' },
     trace: { sinks: [metadataRecorder, replayRecorder] },
   });
@@ -165,6 +176,11 @@ async function runTurn(simulateTimeout) {
         );
         addChunk('raw-output', delta);
         yield delta;
+        if (stallSource) {
+          setStatus('run-status', 'Waiting for the next model delta…', 'running');
+          await delay(6_000, signal);
+          return;
+        }
         if (!(await delay(115, signal))) return;
       }
       turn.recordStage({ stage: 'llm', phase: 'end' });
@@ -180,7 +196,7 @@ async function runTurn(simulateTimeout) {
       if (event.type === 'stall.cue.requested') {
         addChunk('clean-output', `Cue requested: ${event.text}`, true);
       }
-      if (event.type === 'speech.ended' && simulateTimeout) {
+      if (event.type === 'speech.ended' && stallPlayback) {
         setStatus(
           'run-status',
           'Model stream ended. Waiting for the missing playback acknowledgement.',
@@ -190,7 +206,7 @@ async function runTurn(simulateTimeout) {
       if (event.type !== 'speech.segment' || turn.signal.aborted) continue;
       const { segment } = event;
       addChunk('clean-output', segment.text);
-      if (simulateTimeout && segment.sequence >= 1) continue;
+      if (stallPlayback && segment.sequence >= 1) continue;
       const chars = countSpeechCharacters(segment.text);
       turn.recordStage({ stage: 'playback', phase: 'start', operationId: segment.id });
       turn.recordStage({ stage: 'playback', phase: 'first-output', operationId: segment.id });
@@ -335,8 +351,9 @@ async function loadTrace() {
   }
 }
 
-startButton.addEventListener('click', () => void runTurn(false));
-failureButton.addEventListener('click', () => void runTurn(true));
+startButton.addEventListener('click', () => void runTurn('complete'));
+sourceStallButton.addEventListener('click', () => void runTurn('source-stall'));
+failureButton.addEventListener('click', () => void runTurn('playback-timeout'));
 interruptButton.addEventListener('click', () => {
   activeTurn?.interrupt({ reason: 'barge-in' });
   updateControls();

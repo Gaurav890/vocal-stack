@@ -71,7 +71,7 @@ The local TypeScript starter also supports ElevenLabs with a server-side key.
 [Run the starter locally](https://github.com/Gaurav890/vocal-stack/tree/main/examples/browser-playback)
 
 **Inspect a turn.** The inspector uses synthetic input and simulated playback. Use it to explore
-streaming, interruption, playback timeout, and trace replay.
+streaming, interruption, model stalls, playback timeouts, and trace replay.
 [Open the turn inspector](https://gaurav890.github.io/vocal-stack/inspect/)
 
 **Barge-in.** The model generated 116 characters before interruption. Playback confirmed 58, and
@@ -135,9 +135,16 @@ the next turn. Trace recording stores timing and counts by default. Use `scenari
 
 ## Integrate with your stack
 
-- [Production integration](https://github.com/Gaurav890/vocal-stack/blob/main/docs/PRODUCTION.md) covers audio cancellation, buffer limits, telemetry, and rollout.
-- [Provider recipes](https://github.com/Gaurav890/vocal-stack/tree/main/recipes) cover streaming TTS, realtime lifecycle events, metrics, and barge-in.
-- [API reference](https://github.com/Gaurav890/vocal-stack/blob/main/docs/API.md), [TypeScript example](https://github.com/Gaurav890/vocal-stack/blob/main/examples/v2-quickstart.ts), and [v1 migration](https://github.com/Gaurav890/vocal-stack/blob/main/docs/MIGRATION.md) help you choose the right entry point.
+| If you're building | Start here |
+| --- | --- |
+| A browser voice app | Play and interrupt audio, then carry confirmed speech into the next turn. [Browser starter](https://github.com/Gaurav890/vocal-stack/tree/main/examples/browser-playback) |
+| A phone agent | Confirm playback from call events and clear queued audio on barge-in. [Twilio Media Streams recipe](https://github.com/Gaurav890/vocal-stack/tree/main/recipes/twilio-media-streams) |
+| A custom model and TTS pipeline | Forward speech segments into streaming synthesis and propagate cancellation upstream. [AI SDK and ElevenLabs recipe](https://github.com/Gaurav890/vocal-stack/tree/main/recipes/ai-sdk-elevenlabs) |
+| An existing voice stack | Record provider timing and lifecycle events. [Provider recipes](https://github.com/Gaurav890/vocal-stack/tree/main/recipes) |
+
+[Production guide](https://github.com/Gaurav890/vocal-stack/blob/main/docs/PRODUCTION.md) ·
+[API reference](https://github.com/Gaurav890/vocal-stack/blob/main/docs/API.md) ·
+[v1 migration](https://github.com/Gaurav890/vocal-stack/blob/main/docs/MIGRATION.md)
 
 ## Overview video
 

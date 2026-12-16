@@ -1,6 +1,14 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
+  resolve: {
+    alias: {
+      'vocal-stack/text': fileURLToPath(new URL('./src/text/index.ts', import.meta.url)),
+      'vocal-stack/turn': fileURLToPath(new URL('./src/turn/index.ts', import.meta.url)),
+      'vocal-stack/testing': fileURLToPath(new URL('./src/testing/index.ts', import.meta.url)),
+    },
+  },
   test: {
     globals: true,
     environment: 'node',
@@ -17,6 +25,7 @@ export default defineConfig({
         'node_modules/',
         'dist/',
         'examples/',
+        'recipes/**',
         'stackblitz-demos/',
         'tests/**',
         '**/*.test.ts',

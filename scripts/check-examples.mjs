@@ -157,6 +157,11 @@ await assert.rejects(
   (error) => error.code === 'VOICE_PLAYBACK_FAILED' && error.cause === cause
 );
 assert.equal(await runQuickstart(async () => assert.fail('unexpected playback'), AbortSignal.abort()), '');
+const session = new AbortController();
+assert.equal(await runQuickstart(() => {
+  session.abort();
+  return new Promise(() => {});
+}, session.signal), '');
 `
   );
   run(process.execPath, ['verify.mjs'], quickstartDirectory);
