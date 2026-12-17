@@ -36,13 +36,17 @@ Counts the Unicode graphemes used by playback acknowledgement validation.
 
 Creates a concurrency-safe pipeline. Options include `text`, `stallCues`, `telemetry`, `trace`,
 `clock`, and `onDiagnostic`. Use `playback: { timeoutMs }` to settle a successful turn only after
-its emitted speech is acknowledged. Optional `limits` set an overall turn deadline, per-turn text
-budget, and maximum queued events. See [production integration](PRODUCTION.md).
+its emitted speech is acknowledged. Optional `limits` bound the overall turn, each source read,
+per-turn text, and queued events. The source-read deadline covers the first read and subsequent
+reads and is staged for the next release. See [production integration](PRODUCTION.md).
 
-### `pipeline.startTurn({ id, source })`
+### `pipeline.startTurn({ id, source, signal?, abortReason? })`
 
 `source(signal)` returns an async iterable or Web `ReadableStream`. Duplicate active IDs throw
-`VOICE_TURN_DUPLICATE_ID`.
+`VOICE_TURN_DUPLICATE_ID`. Pass an outer `AbortSignal` to tie the turn to a session or request.
+An already aborted signal interrupts the turn before the source starts. The interruption reason
+defaults to `parent-aborted`. Supply a trace-safe `abortReason` to label your application event.
+The parent signal options are staged for the next release.
 
 The returned `VoiceTurn` exposes:
 
@@ -66,6 +70,18 @@ segment, so check `signal` before forwarding it and stop audio through the trans
 acknowledgement confidence, emitted segments, diagnostics, optional interruption or error, and
 final metrics. Failed turns resolve with a stable `VoicePipelineError.code` and preserve the
 original error in `error.cause`.
+
+### `playVoiceTurn(turn, play, options?)`
+
+Staged for the next release. Use with `playback: { timeoutMs }` and give the helper sole
+ownership of `turn.events`. It calls `play(segment, signal)` in order and acknowledges each
+segment when the callback resolves. Pass `options.locale` if you set a text locale on the
+pipeline. The helper returns the full `VoiceTurnResult` when playback finishes, fails, or is
+interrupted. It stops waiting for a pending callback on abort and handles late rejection.
+
+The player must clear its queue and stop active audio on the signal. Use direct
+`acknowledgePlayback()` calls for partial offsets or external playback marks you receive in
+your application's event handlers.
 
 ## `vocal-stack/telemetry`
 

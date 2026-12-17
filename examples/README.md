@@ -12,7 +12,9 @@ model deltas → streaming normalization → speech segments → playback acknow
 ```
 
 The example is type-checked in CI against both the package source and the packed release artifact.
-It accepts a `playSegment` callback, so it can be connected to any TTS and audio layer.
+Its player callback resolves when a segment finishes, and its session signal cancels generation
+and playback. The example uses the playback helper staged for the next release. To hear an
+installed 2.2.0 example, use the [browser playback starter](browser-playback).
 
 ## Provider recipes
 
@@ -25,6 +27,7 @@ is independently compiled against the packed artifact in CI.
 | [OpenAI Realtime](../recipes/openai-realtime) | Mapping realtime lifecycle events and interruption |
 | [LiveKit Node](../recipes/livekit-node) | Recording provider metrics and lifecycle hooks |
 | [Deepgram Flux](../recipes/deepgram-flux) | Source-mode segmentation and prompt cancellation |
+| [Twilio Media Streams](../recipes/twilio-media-streams) | Playback marks, caller interruption, and history |
 
 Provider SDKs are development-only dependencies of their recipes and never enter the
 `vocal-stack` runtime dependency graph.

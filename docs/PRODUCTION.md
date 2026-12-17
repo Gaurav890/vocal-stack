@@ -1,7 +1,8 @@
 # Operating Vocal Stack in production
 
-The playback-aware completion, turn limits, and trace APIs in this guide are available in
+Playback-aware completion, overall turn limits, and trace APIs are available in
 `vocal-stack` 2.2.0 and later. Confirm your installed version with `npm ls vocal-stack`.
+Parent cancellation, source-read deadlines, and `playVoiceTurn()` are staged for the next release.
 
 ## Connect the audio transport
 
@@ -15,12 +16,16 @@ it on abort. Check the signal before forwarding data that was already in flight.
 transport has already buffered requires the transport's own stop or flush command.
 
 ```ts
-import { countSpeechCharacters } from 'vocal-stack/text';
-import { createVoicePipeline, type VoiceTextSource } from 'vocal-stack/turn';
+import { createVoicePipeline, playVoiceTurn, type VoiceTextSource } from 'vocal-stack/turn';
 
 const pipeline = createVoicePipeline({
-  playback: { timeoutMs: 4_000 },
-  limits: { timeoutMs: 20_000, maxQueuedEvents: 32, maxTextCodeUnits: 16_384 },
+  playback: { timeoutMs: 12_000 },
+  limits: {
+    sourceReadTimeoutMs: 3_000,
+    timeoutMs: 20_000,
+    maxQueuedEvents: 32,
+    maxTextCodeUnits: 16_384,
+  },
 });
 
 export async function runVoiceReply(
@@ -28,34 +33,24 @@ export async function runVoiceReply(
   play: (text: string, signal: AbortSignal) => Promise<void>,
   sessionSignal: AbortSignal,
 ) {
-  const turn = pipeline.startTurn({ id: crypto.randomUUID(), source });
-  const stop = () => turn.interrupt({ reason: 'session-ended' });
-  sessionSignal.addEventListener('abort', stop, { once: true });
-  try {
-    if (sessionSignal.aborted) stop();
-    for await (const event of turn.events) {
-      if (event.type !== 'speech.segment' || turn.signal.aborted) continue;
-      try {
-        // The player resolves when this segment is confirmed as played.
-        await play(event.segment.text, turn.signal);
-        if (!turn.signal.aborted) {
-          turn.acknowledgePlayback({
-            segmentId: event.segment.id,
-            charactersPlayed: countSpeechCharacters(event.segment.text),
-          });
-        }
-      } catch (error) {
-        turn.failPlayback(error);
-      }
-    }
-    return await turn.result;
-  } finally {
-    sessionSignal.removeEventListener('abort', stop);
-  }
+  const turn = pipeline.startTurn({
+    id: crypto.randomUUID(),
+    source,
+    signal: sessionSignal,
+    abortReason: 'session-ended',
+  });
+  return playVoiceTurn(turn, (segment, signal) => play(segment.text, signal));
 }
 ```
 
-This example plays one segment at a time. For a streaming synthesis socket, submit segments as they
+The player resolves only once the whole segment has played and stops active audio when the signal
+aborts. The helper returns even if the player is still waiting. When you detect barge-in, call
+`turn.interrupt({ reason: 'barge-in' })`. Use [the complete
+quickstart](https://github.com/Gaurav890/vocal-stack/blob/main/examples/v2-quickstart.ts) for an
+executable example, or see the [2.2.0 guide](https://github.com/Gaurav890/vocal-stack/blob/v2.2.0/docs/PRODUCTION.md)
+for an installed 2.2.0 package.
+
+The helper plays one segment at a time. For a streaming synthesis socket, submit segments as they
 arrive and handle `speech.ended` to flush the provider's input. Record playback progress from the
 audio transport in a separate listener so the final acknowledgement can arrive while the event
 iterator waits. TTS acceptance and bytes received establish synthesis progress. Record played
@@ -68,6 +63,10 @@ If your transport can report a final played offset synchronously, apply it befor
 any later provider reconciliation in the application. Keep tool execution and writes on their
 own lifecycle and reconcile their operation status before retrying.
 
+For phone calls, the [Twilio Media Streams recipe](https://github.com/Gaurav890/vocal-stack/tree/main/recipes/twilio-media-streams)
+shows how to confirm a segment with a playback mark, clear queued audio, and ignore old marks
+after an interruption. Apply the same turn ownership rule to browser player callbacks.
+
 ## Bound each turn
 
 The example thresholds are starting values. Measure playback drain time, queue depth, and response
@@ -78,6 +77,7 @@ concurrency cap in the application.
 | --- | --- |
 | `playback.timeoutMs` | `speech.ended` signals that all segments were emitted. A completed turn waits for all acknowledgements. If any are missing by the deadline after the source ends, the result fails with `VOICE_PLAYBACK_TIMEOUT`. |
 | `limits.timeoutMs` | `VOICE_TURN_TIMEOUT` if the turn exceeds its overall deadline, including time spent synthesizing or playing. |
+| `limits.sourceReadTimeoutMs` | `VOICE_SOURCE_READ_TIMEOUT` when an iterator or reader stops responding. The budget restarts for each read. An empty delta is still a read. |
 | `limits.maxQueuedEvents` | `VOICE_TURN_QUEUE_LIMIT` if the consumer falls behind. The queued events are discarded and the adapter signal aborts. |
 | `limits.maxTextCodeUnits` | `VOICE_TURN_TEXT_LIMIT` when received or transformed text crosses its separate size budget. |
 | `turn.failPlayback(cause)` | `VOICE_PLAYBACK_FAILED` with the original cause. Preserve the safe error code for retry decisions and keep the cause in restricted diagnostics. |
@@ -91,6 +91,10 @@ latency, record `playback: first-output` at the first known played frame.
 On failure, inspect `outcome`, `error.code`, and `heardText`. Clean up old audio before retrying an
 eligible read-only action. Start a fresh turn with a new ID. For tool actions that may have
 committed, verify the underlying operation before issuing it again.
+
+A playback deadline starts at the end of the text stream. Set its budget for the remaining
+audio duration plus provider and transport delays. Track the source-read time, time to first
+audible output, interruption-to-stop delay, and confirmed playback separately.
 
 ## Trace and telemetry data
 

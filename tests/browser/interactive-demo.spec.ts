@@ -46,6 +46,19 @@ test('reports a real playback deadline and recovers on the next turn', async ({ 
   await runCompleteTurn(page);
 });
 
+test('distinguishes a model read timeout from playback and replays the failure', async ({
+  page,
+}) => {
+  await page.getByRole('button', { name: 'Simulate model stall' }).click();
+  await expect(page.locator('#stat-outcome')).toHaveText('failed');
+  await expect(page.locator('#run-status')).toContainText('VOICE_SOURCE_READ_TIMEOUT');
+  await expect(page.locator('#heard-output')).toHaveText('Weekend trail update.');
+  await page.getByRole('button', { name: 'Replay last trace' }).click();
+  await expect(page.locator('#replay-output')).toContainText('Replay matched · failed');
+  await expect(page.locator('#replay-output')).toContainText('0 pending timers');
+  await runCompleteTurn(page);
+});
+
 test('exports speech-free metadata and separately downloads, loads and replays a trace', async ({
   page,
 }) => {

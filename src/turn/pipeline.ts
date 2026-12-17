@@ -16,6 +16,7 @@ import type {
   VoiceTraceSinkError,
 } from '../trace/types';
 import { AsyncEventQueue } from './async-queue';
+import { cancellable, TURN_STOPPED } from './cancellable';
 import type {
   PlaybackAcknowledgement,
   StartVoiceTurnOptions,
@@ -54,32 +55,6 @@ interface TextReadResult {
   readonly value?: string | undefined;
 }
 
-const TURN_STOPPED = Symbol('turn-stopped');
-
-function cancellable<T>(work: Promise<T>): {
-  readonly result: Promise<T | typeof TURN_STOPPED>;
-  stop(): void;
-} {
-  let resolveResult: ((value: T | typeof TURN_STOPPED) => void) | undefined;
-  let rejectResult: ((error: unknown) => void) | undefined;
-  const result = new Promise<T | typeof TURN_STOPPED>((resolve, reject) => {
-    resolveResult = resolve;
-    rejectResult = reject;
-  });
-  void work.then(
-    (value) => resolveResult?.(value),
-    (error: unknown) => rejectResult?.(error)
-  );
-  return {
-    result,
-    stop() {
-      resolveResult?.(TURN_STOPPED);
-      resolveResult = undefined;
-      rejectResult = undefined;
-    },
-  };
-}
-
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   let resolvePromise!: (value: T) => void;
   const promise = new Promise<T>((resolve) => {
@@ -110,10 +85,12 @@ class VoiceTurnHandle implements VoiceTurn {
   private sourceCompleted = false;
   private terminal = false;
   private sourceCanceller: (() => void) | undefined;
+  private detachParentSignal: (() => void) | undefined;
   private stopPendingWork: (() => void) | undefined;
   private segmentTimer: ClockTimer | undefined;
   private stallTimer: ClockTimer | undefined;
   private deadlineTimer: ClockTimer | undefined;
+  private sourceReadTimer: ClockTimer | undefined;
   private playbackTimer: ClockTimer | undefined;
   private cueRequests = 0;
   private lastAcknowledgedSegment = -1;
@@ -160,12 +137,22 @@ class VoiceTurnHandle implements VoiceTurn {
     return this.abortController.signal;
   }
 
-  start(): void {
+  start(parentSignal?: AbortSignal, abortReason = 'parent-aborted'): void {
     this.emitTrace({
       type: 'turn.started',
       startedAt: this.options.clock.wallNow(),
       configuration: this.traceConfiguration(),
     });
+
+    if (parentSignal) {
+      const interrupt = () => this.interrupt({ reason: abortReason });
+      parentSignal.addEventListener('abort', interrupt, { once: true });
+      this.detachParentSignal = () => parentSignal.removeEventListener('abort', interrupt);
+      if (parentSignal.aborted) {
+        interrupt();
+        return;
+      }
+    }
 
     this.scheduleStall();
     const deadline = this.options.limits.timeoutMs;
@@ -350,7 +337,7 @@ class VoiceTurnHandle implements VoiceTurn {
 
   private async consumeIterator(read: () => Promise<TextReadResult>): Promise<void> {
     while (!this.terminal) {
-      const next = await this.waitForWork(read());
+      const next = await this.waitForWork(read(), this.options.limits.sourceReadTimeoutMs);
       if (this.terminal || next === TURN_STOPPED || next.done) return;
       if (typeof next.value !== 'string') {
         throw new VoicePipelineError(
@@ -412,15 +399,35 @@ class VoiceTurnHandle implements VoiceTurn {
     return text;
   }
 
-  private async waitForWork<T>(work: Promise<T>): Promise<T | typeof TURN_STOPPED> {
+  private async waitForWork<T>(
+    work: Promise<T>,
+    sourceReadTimeoutMs?: number
+  ): Promise<T | typeof TURN_STOPPED> {
     const pending = cancellable(work);
     this.stopPendingWork = pending.stop;
-    if (this.terminal) pending.stop();
+    if (this.terminal) {
+      pending.stop();
+    } else if (sourceReadTimeoutMs !== undefined) {
+      this.sourceReadTimer = this.options.clock.setTimeout(
+        () =>
+          this.handleSourceFailure(
+            new VoicePipelineError('Voice text source read timed out', 'VOICE_SOURCE_READ_TIMEOUT')
+          ),
+        sourceReadTimeoutMs
+      );
+    }
     try {
       return await pending.result;
     } finally {
       this.stopPendingWork = undefined;
+      this.clearSourceReadTimer();
     }
+  }
+
+  private clearSourceReadTimer(): void {
+    if (this.sourceReadTimer === undefined) return;
+    this.options.clock.clearTimeout(this.sourceReadTimer);
+    this.sourceReadTimer = undefined;
   }
 
   private checkTextLimit(codeUnits: number): void {
@@ -538,6 +545,7 @@ class VoiceTurnHandle implements VoiceTurn {
   private stopTimers(): void {
     this.stopSegmentTimer();
     this.stopStallTimer();
+    this.clearSourceReadTimer();
     for (const timer of [this.deadlineTimer, this.playbackTimer]) {
       if (timer !== undefined) this.options.clock.clearTimeout(timer);
     }
@@ -575,6 +583,8 @@ class VoiceTurnHandle implements VoiceTurn {
   ): void {
     if (this.terminal) return;
     this.terminal = true;
+    this.detachParentSignal?.();
+    this.detachParentSignal = undefined;
     this.stopTimers();
     if (outcome !== 'completed') {
       this.eventQueue.discardPending();
@@ -788,6 +798,7 @@ class DefaultVoicePipeline implements VoicePipeline {
     const bounds = [
       ['playback.timeoutMs', this.options.playbackTimeoutMs, MAX_TIMER_DELAY_MS],
       ['limits.timeoutMs', this.options.limits.timeoutMs, MAX_TIMER_DELAY_MS],
+      ['limits.sourceReadTimeoutMs', this.options.limits.sourceReadTimeoutMs, MAX_TIMER_DELAY_MS],
       ['limits.maxTextCodeUnits', this.options.limits.maxTextCodeUnits, Number.MAX_SAFE_INTEGER],
       ['limits.maxQueuedEvents', this.options.limits.maxQueuedEvents, Number.MAX_SAFE_INTEGER],
     ] as const;
@@ -809,7 +820,7 @@ class DefaultVoicePipeline implements VoicePipeline {
     return this.activeTurns.size;
   }
 
-  startTurn({ id, source }: StartVoiceTurnOptions): VoiceTurn {
+  startTurn({ id, source, signal, abortReason }: StartVoiceTurnOptions): VoiceTurn {
     if (!id) {
       throw new VoicePipelineError('A non-empty turn id is required', 'VOICE_TURN_INVALID_ID');
     }
@@ -826,7 +837,7 @@ class DefaultVoicePipeline implements VoicePipeline {
       if (this.metrics.length > this.options.maxStoredMetrics) this.metrics.shift();
     });
     this.activeTurns.set(id, turn);
-    turn.start();
+    turn.start(signal, abortReason);
     return turn;
   }
 

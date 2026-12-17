@@ -29,6 +29,8 @@ export interface VoicePlaybackConfig {
 export interface VoiceTurnLimits {
   /** Deadline from startTurn, including any time spent waiting for playback. */
   readonly timeoutMs?: number;
+  /** Maximum time to wait for each provider read, including the first read. */
+  readonly sourceReadTimeoutMs?: number;
   /** Maximum UTF-16 code units for raw input and, separately, for transformed output. */
   readonly maxTextCodeUnits?: number;
   /** Fail if this many undelivered events are buffered and another needs to be sent. */
@@ -50,6 +52,10 @@ export interface VoicePipelineOptions {
 export interface StartVoiceTurnOptions {
   readonly id: string;
   readonly source: VoiceTextSource;
+  /** Interrupt this turn when its caller or session aborts. */
+  readonly signal?: AbortSignal;
+  /** Trace-safe interruption reason for the parent signal. Defaults to `parent-aborted`. */
+  readonly abortReason?: string;
 }
 
 export interface PlaybackAcknowledgement {
